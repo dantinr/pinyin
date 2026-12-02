@@ -45,12 +45,14 @@ def merge():
     lines = original.splitlines(keepends=True)
     starts = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == BEGIN]
     ends = [i for i, line in enumerate(lines) if line.rstrip("\r\n") == END]
+    after = ""
     if starts or ends:
         if len(starts) != 1 or len(ends) != 1 or starts[0] >= ends[0]:
             raise ValueError("base.tsv: missing, repeated or reversed theme block markers")
-        del lines[starts[0]:ends[0] + 1]
+        after = "".join(lines[ends[0] + 1:])
+        lines = lines[:starts[0]]
     retained = "".join(lines).rstrip("\n")
-    existing = read_rows(retained, "base.tsv")
+    existing = read_rows(retained + "\n" + after, "base.tsv")
     all_rows = existing.copy()
     seen = {(text, pinyin) for text, pinyin, _ in existing}
     block = [BEGIN, "# 主题词库扩充（2026-10-28）；由 tools/merge_theme_dictionaries.py 维护。"]
@@ -81,7 +83,7 @@ def merge():
         all_rows.append(row)
         block.append("\t".join(row))
     block.append(END)
-    merged = retained + "\n\n" + "\n".join(block) + "\n"
+    merged = retained + "\n\n" + "\n".join(block) + "\n" + after
     # Audit the final file before replacing it, including retained records.
     read_rows(merged, "base.tsv")
     if merged != original:

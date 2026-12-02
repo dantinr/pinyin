@@ -66,6 +66,10 @@ const Sample samples[] = {
     {"weiyh", "委员会", "wei yuan hui"},
     {"wyh", "委员会", "wei yuan hui"},
     {"mei", "魅", "mei"},
+    {"liang", "靓", "liang"},
+    {"jing", "靓", "jing"},
+    {"liangzai", "靓仔", "liang zai"},
+    {"liangnv", "靓女", "liang nv"},
     {"jishu", "技术", "ji shu"},
     {"js", "技术", "ji shu"},
     {"jshu", "技术", "ji shu"},
@@ -471,7 +475,7 @@ const Sample theme_samples[] = {
 
 int wmain(int argc, wchar_t* argv[]) {
     try {
-        if (argc != 2) throw std::runtime_error("expected production dictionary path");
+        if (argc != 3) throw std::runtime_error("expected production dictionary and character list paths");
         pinyin::Lexicon lexicon;
         const auto start = std::chrono::steady_clock::now();
         lexicon.load(argv[1]);
@@ -563,6 +567,16 @@ int wmain(int argc, wchar_t* argv[]) {
             }
         }
         check(level1_count == 3755, "level-1 coverage range has changed");
+        std::ifstream common_characters(std::filesystem::path(argv[2]), std::ios::binary);
+        if (!common_characters) throw std::runtime_error("cannot open TGH 2013 character list");
+        std::set<std::string> audited_characters;
+        for (std::string character; common_characters >> character;) {
+            if (!single_readings.count(character))
+                throw std::runtime_error("missing TGH 2013 character: " + character);
+            audited_characters.insert(character);
+        }
+        check(common_characters.eof() && audited_characters.size() == 6500,
+              "expected all 6500 distinct TGH 2013 level 1 and 2 characters");
         for (const auto& reading : readings) {
             // Every word must have independently usable characters for its
             // annotated pronunciation, so segmented selection cannot stall.

@@ -16,3 +16,7 @@
 筛选排除上游标记的人名、地名、机构名和其他专名（`nr/ns/nt/nz`）、纯数字组合、非汉字及未覆盖的字，按词频从高到低选取 30,000 个此前没有的多字词。上游词频只作为选择与排序信号，不代表当前口语中的精确频次。词性标签和读音仍可能有错误，需要持续根据实际使用修订。
 
 维护脚本 [expand_common_dictionary.py](tools/expand_common_dictionary.py) 固定下载地址和 SHA-256，下载只发生在显式运行该维护命令时。来源、过滤参数、读音来源计数和输出哈希见 [来源清单](data/expansions/common-20261112.sources.json)。常规 C++ 构建和输入法运行使用已生成的本地 TSV，不需要 Python 或网络。
+
+## 通用规范汉字表单字补充
+
+2026-12-02 的单字补充和测试字表使用 [Unicode 17.0.0 Unihan 数据](https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip)，压缩包 SHA-256 为 `f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e`。按 `Unihan_OtherMappings.txt` 中 `kTGH` 的 2013 年序号 1–6500 确定字表范围，按 `Unihan_Readings.txt` 中 `kTGHZ2013` 为原库缺少的单字补音。入库时去掉声调，以 `v` 表示 `ü`，合并相同的无调读音。权重由本项目设定。版权归 Unicode, Inc.，分发时请保留 [Unicode License v3](data/licenses/Unicode-3.0.txt)。

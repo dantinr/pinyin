@@ -83,14 +83,18 @@ def main():
     sources = source_files(args.cache, args.offline)
     base_path = ROOT / "data/base.tsv"
     base = base_path.read_text(encoding="utf-8")
+    after = "\n"
     if BEGIN in base:
         before, _, tail = base.partition(BEGIN)
         _, separator, after = tail.partition(END)
         if not separator:
             raise ValueError("unterminated common dictionary block")
-        base = before.rstrip() + "\n" + after.lstrip("\n")
+        # Later character additions must not change the historical selection pool.
+        base = before
     original = records(base)
-    known = {r[0] for r in original}
+    all_retained = original + records(after)
+    known = {r[0] for r in all_retained}
+    retained_single_readings = {(text, reading) for text, reading, _ in all_retained if len(text) == 1}
     singles = defaultdict(set)
     for text, pronunciation, _ in original:
         if len(text) == 1:
@@ -132,7 +136,7 @@ def main():
         weight = min(5500, 1000 + int(400 * math.log1p(frequency)))
         rows.append(f"{word}\t{pronunciation}\t{weight}\n")
         for character, reading in zip(word, pronunciation.split()):
-            if reading not in singles[character]:
+            if (character, reading) not in retained_single_readings:
                 additions.add((character, reading))
     rows += ["# 补齐本批词语所需的单字读音\n"]
     rows += [f"{character}\t{reading}\t3500\n" for character, reading in sorted(additions)]
@@ -155,7 +159,7 @@ def main():
         write(ROOT / "data/licenses" / f"{name}-MIT.txt", sources[name, "LICENSE"])
     base = base.replace("# Generated in this conversation; no third-party word list was imported.",
                         "# Original sections curated for this project; imported expansion attributed in THIRD_PARTY_NOTICES.md.")
-    write(base_path, base.rstrip() + "\n\n" + BEGIN + "\n" + content + END + "\n")
+    write(base_path, base.rstrip() + "\n\n" + BEGIN + "\n" + content + END + after)
     print(json.dumps(metadata, ensure_ascii=False, indent=2))
 
 
