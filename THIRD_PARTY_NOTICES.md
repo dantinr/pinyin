@@ -20,3 +20,5 @@
 ## 通用规范汉字表单字补充
 
 2026-12-02 的单字补充和测试字表使用 [Unicode 17.0.0 Unihan 数据](https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip)，压缩包 SHA-256 为 `f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e`。按 `Unihan_OtherMappings.txt` 中 `kTGH` 的 2013 年序号 1–6500 确定字表范围，按 `Unihan_Readings.txt` 中 `kTGHZ2013` 为原库缺少的单字补音。入库时去掉声调，以 `v` 表示 `ü`，合并相同的无调读音。权重由本项目设定。版权归 Unicode, Inc.，分发时请保留 [Unicode License v3](data/licenses/Unicode-3.0.txt)。
+
+2026-12-11 的名著、名人、国名及旅行地名由本项目选录。拼音沿用基础词库的单字读音，按专名核对多音字，并参考同一版本 Unihan 的 `kMandarin` 补齐“琊、甪、筼、筜”等原库缺少的单字读音。
