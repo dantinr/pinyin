@@ -84,8 +84,13 @@ void LearningDictionary::refresh() {
                 include_pending(users);
             }
         }
-        auto active = merged(users);
-        users_ = std::move(users); active_ = std::move(active);
+        // The index contains the personal keys. Ranking reads their current
+        // counts from users_, so another selection needs no index rebuild.
+        const bool same_words = users.size() == users_.size() &&
+            std::equal(users.begin(), users.end(), users_.begin(),
+                [](const auto& a, const auto& b) { return a.first == b.first; });
+        if (!same_words) active_ = merged(users);
+        users_ = std::move(users);
         available_ = pending_.empty();
     } catch (const std::exception&) {
         available_ = false;
@@ -105,11 +110,11 @@ bool LearningDictionary::remember(const InputResult& result) noexcept {
         }
         for (const auto& selected : confirmed) {
             word.text = selected.first.second; word.pronunciation = selected.first.first;
+            if (!users_.count(selected.first)) active_.add({word.text, word.pronunciation, 1});
             learn(pending_, word);
             learn(users_, word);
         }
         refresh();
-        if (!available_) active_ = merged(users_);
         return available_;
     } catch (const std::exception&) {
         available_ = false; return false; // A dictionary failure must never prevent typing.

@@ -55,6 +55,21 @@ int main() {
         check(input.candidates().front().text == "如何", "restart did not promote whole-word matching");
         result = input.handle(InputKey::space, 0, restarted.lexicon(), restarted.users());
         check(restarted.remember(result) && restarted.users().at({"ru he", "如何"}) == 2, "repeated use duplicated a word instead of increasing its count");
+        {
+            const auto external = workspace.root / L"index-refresh.tsv";
+            LearningDictionary client(base, external);
+            write(external, "如何\tru he\t1\n入河\tru he\t2\n");
+            client.refresh();
+            write(external, "如何\tru he\t3\n入河\tru he\t2\n");
+            client.refresh();
+            check(client.lexicon().lookup("ruhe", client.users()).front().text == "如何",
+                  "external count change did not update ranking");
+            write(external, "入和\tru he\t3\n入河\tru he\t2\n");
+            client.refresh();
+            const auto words = client.lexicon().lookup("ruhe", client.users());
+            check(words.size() == 2 && words.front().text == "入和" && words.back().text == "入河",
+                  "same-size personal dictionary replacement retained a stale candidate");
+        }
         // Confirmed custom candidates can contain mixed text, rare characters,
         // or a phrase expanded from a shorter reading.
         for (const auto& custom : {Entry{"Git项目", "ji xiang mu", 1}, Entry{"𠮷", "ji", 1},
