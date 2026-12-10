@@ -7,12 +7,26 @@
 #include "pinyin/punctuation.hpp"
 #include "pinyin/english_input.hpp"
 #include "pinyin/input_statistics.hpp"
+#include <commctrl.h>
 #include <functional>
 #include <memory>
 #include <optional>
 
 namespace pinyin::ime {
 namespace {
+bool is_shift(WPARAM key) noexcept {
+    return key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
+}
+bool shortcut_modifier_down() noexcept {
+    return ((GetKeyState(VK_CONTROL) | GetKeyState(VK_MENU) |
+             GetKeyState(VK_LWIN) | GetKeyState(VK_RWIN)) & 0x8000) != 0;
+}
+HWND mintty_window(HWND window) noexcept {
+    HWND root = window ? GetAncestor(window, GA_ROOT) : nullptr;
+    wchar_t name[16]{};
+    return root && GetWindowThreadProcessId(root, nullptr) == GetCurrentThreadId() &&
+        GetClassNameW(root, name, static_cast<int>(std::size(name))) && lstrcmpiW(name, L"mintty") == 0 ? root : nullptr;
+}
 bool same_object(IUnknown* a, IUnknown* b) {
     if (!a || !b) return a == b;
     ComPtr<IUnknown> left, right;
@@ -172,6 +186,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
     bool automatic_english_ = false;
     bool candidate_navigation_ = false;
     bool shift_alone_ = false;
+    HWND mintty_keys_ = nullptr;
     bool editing_ = false;
     bool own_edit_ = false;
     bool key_sink_ = false;
@@ -215,6 +230,47 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         else chinese_ = !chinese_;
         shift_alone_ = false; punctuation_.reset(); finish_later();
         if (language_bar_) language_bar_->notify();
+    }
+    // mintty's IMM message loop can pass modifier keys straight to its window.
+    // Follow those messages only in the active terminal on this TSF thread.
+    static LRESULT CALLBACK mintty_key_message(HWND window, UINT message, WPARAM key, LPARAM flags,
+                                               UINT_PTR id, DWORD_PTR data) noexcept {
+        auto& service = *reinterpret_cast<TextService*>(data);
+        switch (message) {
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (!is_shift(key) || shortcut_modifier_down()) service.shift_alone_ = false;
+            else if (!(flags & (1L << 30))) service.shift_alone_ = true;
+            break;
+        case WM_KEYUP:
+        case WM_SYSKEYUP:
+            if (is_shift(key) && service.shift_alone_) {
+                service.shift_alone_ = false;
+                if (!shortcut_modifier_down() && !(GetKeyState(VK_SHIFT) & 0x8000)) {
+                    ComPtr<ITfTextInputProcessorEx> lifetime(&service);
+                    protect([&] { service.toggle_mode(); return S_OK; });
+                }
+            }
+            break;
+        case WM_KILLFOCUS:
+            service.shift_alone_ = false;
+            break;
+        case WM_NCDESTROY:
+            RemoveWindowSubclass(window, mintty_key_message, id);
+            service.mintty_keys_ = nullptr;
+            service.shift_alone_ = false;
+            break;
+        }
+        return DefSubclassProc(window, message, key, flags);
+    }
+    void bind_mintty_keys(HWND target) noexcept {
+        if (target == mintty_keys_) return;
+        const auto id = reinterpret_cast<UINT_PTR>(this);
+        if (mintty_keys_) RemoveWindowSubclass(mintty_keys_, mintty_key_message, id);
+        mintty_keys_ = nullptr;
+        shift_alone_ = false;
+        if (target && SetWindowSubclass(target, mintty_key_message, id, reinterpret_cast<DWORD_PTR>(this)))
+            mintty_keys_ = target;
     }
     HRESULT bar_command(BarCommand command) {
         if (!manager_) return S_FALSE;
@@ -299,6 +355,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
             });
     }
     void unobserve() noexcept {
+        bind_mintty_keys(nullptr);
         if (observed_) {
             ComPtr<ITfSource> source;
             if (SUCCEEDED(observed_.As(&source))) {
@@ -324,6 +381,12 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         if (FAILED(hr)) { unobserve(); return hr; }
         hr = source->AdviseSink(IID_ITfTextLayoutSink, static_cast<ITfTextLayoutSink*>(this), &layout_cookie_);
         if (FAILED(hr)) { unobserve(); return hr; }
+        ComPtr<ITfContextView> view; HWND window = nullptr;
+        if (SUCCEEDED(context->GetActiveView(&view)) && view) view->GetWnd(&window);
+        if (observed_.Get() == context) {
+            const auto terminal = mintty_window(window);
+            bind_mintty_keys(terminal ? terminal : mintty_window(GetFocus()));
+        }
         return S_OK;
     }
     HRESULT update_ui(TfEditCookie cookie) {
@@ -389,7 +452,11 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         }
         HWND owner = nullptr; view->GetWnd(&owner);
         if (!current()) return S_OK;
-        if (!owner) owner = GetFocus();
+        const auto focus = GetFocus();
+        if (!owner) owner = focus;
+        auto terminal = mintty_window(owner);
+        if (!terminal) terminal = mintty_window(focus);
+        if (terminal) owner = terminal;
         const auto visible_owner = [&] {
             return owner && IsWindowVisible(owner) && !IsIconic(GetAncestor(owner, GA_ROOT));
         };
@@ -397,13 +464,33 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
             // A caret can be zero-width, but must have a nonempty vertical extent.
             return rect.right >= rect.left && rect.bottom > rect.top;
         };
+        RECT terminal_bounds{};
+        const bool check_terminal_bounds = terminal && GetWindowRect(terminal, &terminal_bounds);
+        const auto usable_caret = [&](const RECT& rect) {
+            return usable(rect) && (!check_terminal_bounds ||
+                (rect.right >= terminal_bounds.left && rect.left < terminal_bounds.right &&
+                 rect.bottom > terminal_bounds.top && rect.top < terminal_bounds.bottom));
+        };
         RECT caret{}; BOOL clipped = FALSE;
-        // Query the composition range: zero-length caret ranges are unsupported by some editors.
-        const auto hr = view->GetTextExt(cookie, range.Get(), &caret, &clipped);
-        if (!current()) return S_OK;
-        // Clipped means the returned rectangle covers only the visible portion,
-        // not that the entire candidate UI should disappear (e.g. slide editors).
-        bool positioned = SUCCEEDED(hr) && usable(caret);
+        const auto native_caret = [&] {
+            GUITHREADINFO info{sizeof(info)};
+            if (!visible_owner() || !GetGUIThreadInfo(GetWindowThreadProcessId(owner, nullptr), &info) ||
+                !info.hwndCaret || GetAncestor(info.hwndCaret, GA_ROOT) != GetAncestor(owner, GA_ROOT) ||
+                !usable(info.rcCaret)) return false;
+            POINT origin{info.rcCaret.left, info.rcCaret.top}, end{info.rcCaret.right, info.rcCaret.bottom};
+            if (!ClientToScreen(info.hwndCaret, &origin) || !ClientToScreen(info.hwndCaret, &end)) return false;
+            caret = {origin.x, origin.y, end.x, end.y};
+            return usable_caret(caret);
+        };
+        // mintty positions its native caret at the prompt even when the
+        // compatibility text store reports the screen origin.
+        bool positioned = terminal && native_caret();
+        if (!positioned) {
+            // Some editors only report extents for nonempty ranges.
+            const auto hr = view->GetTextExt(cookie, range.Get(), &caret, &clipped);
+            if (!current()) return S_OK;
+            positioned = SUCCEEDED(hr) && usable_caret(caret);
+        }
         if (!positioned) {
             TF_SELECTION selection{}; ULONG fetched = 0;
             const auto selection_hr = context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched);
@@ -415,25 +502,16 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
                 if (SUCCEEDED(collapse_hr)) {
                     const auto caret_hr = view->GetTextExt(cookie, insertion.Get(), &caret, &clipped);
                     if (!current()) return S_OK;
-                    positioned = SUCCEEDED(caret_hr) && usable(caret);
+                    positioned = SUCCEEDED(caret_hr) && usable_caret(caret);
                 }
             }
         }
-        if (!positioned && visible_owner()) {
-            GUITHREADINFO info{sizeof(info)};
-            if (GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret &&
-                GetAncestor(info.hwndCaret, GA_ROOT) == GetAncestor(owner, GA_ROOT) && usable(info.rcCaret)) {
-                POINT origin{info.rcCaret.left, info.rcCaret.top}, end{info.rcCaret.right, info.rcCaret.bottom};
-                if (ClientToScreen(info.hwndCaret, &origin) && ClientToScreen(info.hwndCaret, &end)) {
-                    caret = {origin.x, origin.y, end.x, end.y}; positioned = true;
-                }
-            }
-        }
+        if (!positioned) positioned = native_caret();
         if (!positioned && visible_owner()) {
             RECT viewport{};
             const auto screen_hr = view->GetScreenExt(&viewport);
             if (!current()) return S_OK;
-            if (FAILED(screen_hr) || !usable(viewport)) {
+            if (FAILED(screen_hr) || !usable_caret(viewport)) {
                 POINT origin{};
                 if (GetClientRect(owner, &viewport) && ClientToScreen(owner, &origin))
                     OffsetRect(&viewport, origin.x, origin.y);
@@ -614,12 +692,12 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
     }
     bool wants_key(ITfContext* context, WPARAM key) {
         if (!manager_) return false;
+        if (is_shift(key) && mintty_keys_) return false; // Hand the gesture to mintty's window callback.
         refresh_settings();
         if (input_disabled(context)) return false;
         if (automatic_english_ && same_object(context, observed_.Get()) && ends_english(key)) return true;
-        if ((GetKeyState(VK_CONTROL) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) ||
-            (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) return false;
-        if (key == VK_SHIFT) return true;
+        if (shortcut_modifier_down()) return false;
+        if (is_shift(key)) return true;
         // Probe without changing sentence state; the real end key is still
         // passed to the application after OnKeyDown resets automatic English.
         if (automatic_english_ && same_object(context, observed_.Get())) return false;
@@ -732,10 +810,20 @@ public:
         });
     }
     HRESULT STDMETHODCALLTYPE OnSetFocus(BOOL foreground) override {
-        return protect([&] { if (!foreground) { shift_alone_ = false; finish_later(); } else refresh_settings(); return S_OK; });
+        return protect([&] {
+            if (!foreground) { bind_mintty_keys(nullptr); shift_alone_ = false; finish_later(); }
+            else {
+                if (!mintty_keys_) bind_mintty_keys(mintty_window(GetFocus()));
+                refresh_settings();
+            }
+            return S_OK;
+        });
     }
     HRESULT STDMETHODCALLTYPE OnSetThreadFocus() override {
-        return protect([&] { refresh_settings(); if (language_bar_) language_bar_->notify(); return S_OK; });
+        return protect([&] {
+            if (!mintty_keys_) bind_mintty_keys(mintty_window(GetFocus()));
+            refresh_settings(); if (language_bar_) language_bar_->notify(); return S_OK;
+        });
     }
     HRESULT STDMETHODCALLTYPE OnActivated(REFCLSID clsid, REFGUID, BOOL activated) override {
         return protect([&] {
@@ -749,17 +837,17 @@ public:
         });
     }
     HRESULT STDMETHODCALLTYPE OnKillThreadFocus() override {
-        return protect([&] { shift_alone_ = false; finish_later(); return S_OK; });
+        return protect([&] { bind_mintty_keys(nullptr); shift_alone_ = false; finish_later(); return S_OK; });
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER; *eaten = FALSE;
-        return protect([&] { if (key != VK_SHIFT) shift_alone_ = false; *eaten = wants_key(context, key); return S_OK; });
+        return protect([&] { if (!is_shift(key)) shift_alone_ = false; *eaten = wants_key(context, key); return S_OK; });
     }
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER; *eaten = FALSE;
         return protect([&] {
             if (!wants_key(context, key)) return S_OK;
-            if (key == VK_SHIFT) { shift_alone_ = true; *eaten = TRUE; return S_OK; }
+            if (is_shift(key)) { shift_alone_ = true; *eaten = TRUE; return S_OK; }
             shift_alone_ = false;
             if (automatic_english_ && same_object(context, observed_.Get()) && ends_english(key)) {
                 set_english(false); punctuation_.reset(); return S_OK;
@@ -834,12 +922,12 @@ public:
         });
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext*, WPARAM key, LPARAM, BOOL* eaten) override {
-        if (!eaten) return E_POINTER; *eaten = key == VK_SHIFT && shift_alone_; return S_OK;
+        if (!eaten) return E_POINTER; *eaten = !mintty_keys_ && is_shift(key) && shift_alone_; return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext*, WPARAM key, LPARAM, BOOL* eaten) override {
         if (!eaten) return E_POINTER; *eaten = FALSE;
         return protect([&] {
-            if (key == VK_SHIFT && shift_alone_) {
+            if (!mintty_keys_ && is_shift(key) && shift_alone_) {
                 toggle_mode(); *eaten = TRUE;
             }
             return S_OK;

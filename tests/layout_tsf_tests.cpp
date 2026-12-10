@@ -6,9 +6,12 @@
 namespace {
 using namespace pinyin::testing;
 struct Window {
-    HWND handle = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"IME layout test",
-        WS_POPUP | WS_VISIBLE, 24, 24, 640, 180, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-    Window() { if (!handle) throw std::runtime_error("cannot create layout test window"); }
+    HWND handle;
+    explicit Window(const wchar_t* class_name = L"STATIC", int x = 24, int y = 24)
+        : handle(CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class_name, L"IME layout test",
+            WS_POPUP | WS_VISIBLE, x, y, 640, 180, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr)) {
+        if (!handle) throw std::runtime_error("cannot create layout test window");
+    }
     ~Window() { DestroyWindow(handle); }
 };
 struct Popups { unsigned count = 0; HWND window = nullptr; };
@@ -98,6 +101,52 @@ int wmain(int argc, wchar_t* argv[]) {
                 "candidate commit failed or left a fallback popup");
             element.Reset(); DestroyWindow(owner.handle); owner.handle = nullptr; Harness::pump();
             ime.close(); check(ime.unload_result == S_OK, "layout fallback leaked DLL references");
+        }
+        {
+            const auto instance = GetModuleHandleW(nullptr);
+            WNDCLASSW terminal_class{};
+            terminal_class.hInstance = instance;
+            terminal_class.lpfnWndProc = DefWindowProcW;
+            terminal_class.lpszClassName = L"mintty";
+            check(RegisterClassW(&terminal_class) != 0, "cannot register terminal fixture");
+            Window terminal(L"mintty", 350, 240);
+
+            Harness ime(argv[1]);
+            ime.store->window = terminal.handle;
+            ComPtr<ITfThreadMgrEventSink> focus;
+            Harness::require(ime.service.As(&focus), "get document focus sink");
+            Harness::require(focus->OnSetFocus(nullptr, ime.document.Get()), "detach old view");
+            Harness::require(focus->OnSetFocus(ime.document.Get(), nullptr), "attach terminal view");
+            check(!!CreateCaret(terminal.handle, nullptr, 1, 28) && !!SetCaretPos(80, 50),
+                "cannot create terminal caret");
+            ime.type("nihao");
+            const auto popup = popups();
+            check(popup.count == 1, "terminal lost candidate popup");
+            RECT bounds{}; GetWindowRect(popup.window, &bounds);
+            POINT caret{80, 50}; ClientToScreen(terminal.handle, &caret);
+            check(bounds.left == caret.x && bounds.top == caret.y + 28 + 3,
+                "terminal took the text-store location instead of the native caret");
+            check(ime.key(VK_SPACE) && ime.store->text == L"你好", "terminal candidate did not commit");
+
+            BYTE keyboard[256]{}, neutral[256]{};
+            check(!!GetKeyboardState(keyboard) && !!SetKeyboardState(neutral), "cannot isolate terminal modifiers");
+            const auto native_press = [&](WPARAM key) { SendMessageW(terminal.handle, WM_KEYDOWN, key, 1); };
+            const auto native_release = [&](WPARAM key) { SendMessageW(terminal.handle, WM_KEYUP, key, 0); };
+            check(!ime.key(VK_SHIFT) && !ime.key_up(VK_SHIFT), "TSF swallowed a terminal Shift event");
+            native_press(VK_LSHIFT); native_release(VK_LSHIFT);
+            check(!ime.key('N'), "terminal left Shift did not switch to English");
+            native_press(VK_RSHIFT); native_press('A'); native_release(VK_RSHIFT);
+            check(!ime.key('N'), "terminal Shift+letter switched the mode");
+            native_press(VK_RSHIFT); native_release(VK_RSHIFT);
+            check(ime.key('N'), "terminal right Shift did not switch back to Chinese");
+            ime.key(VK_ESCAPE);
+            SetKeyboardState(keyboard);
+            DestroyCaret();
+            focus.Reset();
+            DestroyWindow(terminal.handle); terminal.handle = nullptr; Harness::pump();
+            ime.close();
+            check(ime.unload_result == S_OK, "terminal callback leaked DLL references");
+            UnregisterClassW(L"mintty", instance);
         }
         {
             Window owner; Harness ime(argv[1]); ime.store->window = owner.handle;
