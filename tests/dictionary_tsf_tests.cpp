@@ -42,18 +42,14 @@ int wmain(int argc, wchar_t* argv[]) {
         TestWorkspace workspace; const auto user = default_user_path();
         set_ime_learning(user, false); DictionaryManager manager(default_dictionary_directory());
         Harness ime(argv[1]);
-        manager.upsert("agent", {"辅库测试词", "fu ku ce shi ci", 300});
+        edit_dictionary(user, {"辅库测试词", "fu ku ce shi ci", 300},false);
         ime.type("fukuceshici");
         check(candidate(ime, L"辅库测试词"), "running TSF did not load an Agent-created dictionary");
-        check(ime.key(VK_SPACE) && ime.store->text == L"辅库测试词" && ime.compositions() == 0 && !std::filesystem::exists(user),
+        check(ime.key(VK_SPACE) && ime.store->text == L"辅库测试词" && ime.compositions() == 0 && read_user_dictionary(user).empty(),
             "auxiliary candidate could not commit with learning disabled");
-        manager.set_enabled("agent", false); ime.type("fukuceshici");
-        check(!candidate(ime, L"辅库测试词"), "disabled dictionary remained in the next composition"); ime.key(VK_ESCAPE);
-        manager.set_enabled("agent", true); ime.type("fukuceshici");
-        check(candidate(ime, L"辅库测试词"), "re-enabled dictionary did not return"); ime.key(VK_ESCAPE);
-        manager.upsert("agent", {"辅库更新词", "fu ku geng xin ci", 300}); ime.type("fukugengxinci");
+        edit_dictionary(user, {"辅库更新词", "fu ku geng xin ci", 300},false); ime.type("fukugengxinci");
         check(candidate(ime, L"辅库更新词"), "Agent additions required restarting the application"); ime.key(VK_ESCAPE);
-        manager.remove("agent", "辅库测试词", "fu ku ce shi ci"); ime.type("fukuceshici");
+        edit_dictionary(user, {"辅库测试词", "fu ku ce shi ci",0},true); ime.type("fukuceshici");
         check(!candidate(ime, L"辅库测试词"), "Agent-removed word survived the next composition"); ime.key(VK_ESCAPE);
         const auto imported = workspace.root / L"personal.tsv";
         { std::ofstream file(imported, std::ios::binary); file << "个人导入词ABC\the bing ce shi ci\t4\n"; }
@@ -66,9 +62,7 @@ int wmain(int argc, wchar_t* argv[]) {
             "merged personal candidate did not commit");
         check(read_user_dictionary(user).at({"he bing ce shi ci", "个人导入词ABC"}) == 5,
             "merged personal word did not continue learning from the imported count");
-        const auto main_result = merge_user_into_main(
-            std::filesystem::path(argv[1]).parent_path() / L"data" / L"base.tsv", user);
-        check(main_result.added == 1, "personal word was not promoted into the main dictionary");
+        edit_dictionary(user,{"个人导入词ABC","he bing ce shi ci",12000},false);
         const auto before_main = read_user_dictionary(user);
         set_ime_learning(user, false); ime.type("hebingceshici");
         check(candidate(ime, L"个人导入词ABC"), "running TSF did not load a merged main word with learning disabled");
@@ -99,6 +93,19 @@ int wmain(int argc, wchar_t* argv[]) {
             check(restarted.key(VK_SPACE) && restarted.store->text == L"统一",
                 "real TSF did not retain the learned short word in a new application");
             restarted.close(); check(restarted.unload_result == S_OK, "restarted phrase learning leaked DLL references");
+        }
+        {
+            TestWorkspace history;
+            const auto path = default_user_path();
+            const auto base = std::filesystem::path(argv[1]).parent_path() / L"data" / L"base.tsv";
+            std::filesystem::create_directories(path.parent_path());
+            { std::ofstream old(path.parent_path()/L"main.tsv",std::ios::binary);
+              old << "请统一格式\tqing tong yi ge shi\t12000\n我们统一设置\two men tong yi she zhi\t12000\n"; }
+            Harness app(argv[1]); app.type("tongyi");
+            check(read_user_dictionary(path).empty() && app.key(VK_SPACE) && app.store->text == L"统一" &&
+                read_user_dictionary(path) == UserDictionary{{{"tong yi", "统一"}, 1}},
+                "TSF did not offer the repeated word from merged history or invented direct selections");
+            app.close(); check(app.unload_result == S_OK, "merged history test leaked DLL references");
         }
         // A focused runtime keeps segment selection independent of top-15 ranking.
         {

@@ -6,6 +6,7 @@ namespace pinyin {
 
 // Reads one complete published file without taking the writer transaction lock
 // or creating storage. Atomic replacements can proceed while the file is open.
+void publish_dictionary_file(const std::filesystem::path& path, const std::string& contents, bool overwrite);
 UserDictionary read_user_dictionary(const std::filesystem::path& path);
 
 struct PersonalDictionaryFile {

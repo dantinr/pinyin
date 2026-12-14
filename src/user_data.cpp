@@ -71,7 +71,8 @@ constexpr const wchar_t* setting_names[] = {
 };
 bool has_data(const std::filesystem::path& root) {
     std::error_code error;
-    if (std::filesystem::is_regular_file(root / L"words.user.tsv", error) ||
+    if (std::filesystem::is_regular_file(root / L"dictionary.db", error) ||
+        std::filesystem::is_regular_file(root / L"words.user.tsv", error) ||
         std::filesystem::is_directory(root / L"dictionaries", error)) return true;
     for (auto name : setting_names) if (std::filesystem::is_regular_file(root / name, error)) return true;
     return false;
@@ -160,7 +161,7 @@ void migrate_legacy_user_data(const std::filesystem::path& user, const std::file
 std::filesystem::path default_user_path() {
     const auto profile = environment(L"USERPROFILE");
     if (profile.empty() || !profile.is_absolute()) throw std::runtime_error("USERPROFILE is unavailable; specify --user");
-    const auto user = profile / L"PrivatePinyin" / L"words.user.tsv";
+    const auto user = profile / L"PrivatePinyin" / L"dictionary.db";
     // Migration is supplementary to normal operation. Permission/lock failures
     // leave old data intact and can be retried when a host activates again.
     try { migrate_legacy_user_data(user, environment(L"LOCALAPPDATA")); }

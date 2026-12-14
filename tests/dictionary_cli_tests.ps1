@@ -22,6 +22,10 @@ function Invoke-AgentCLI([string[]]$Arguments) {
     $info.Environment['USERPROFILE'] = Join-Path $testRoot 'profile'
     $info.ArgumentList.Add('lexicon')
     foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    if ($Arguments[0] -notin @('validate','help') -and '--root' -notin $Arguments) {
+        $info.ArgumentList.Add('--root')
+        $info.ArgumentList.Add($managed)
+    }
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $info
     try {

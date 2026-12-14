@@ -10,7 +10,7 @@ std::array<MenuEntry, 5> entries(const BarState& state) {
     return {{{BarCommand::mode, state.chinese ? L"切换为英文（Shift）" : L"切换为中文（Shift）", false},
         {BarCommand::learning, L"本地学习", state.settings.learning},
         {BarCommand::punctuation, L"中文标点", state.settings.chinese_punctuation},
-        {BarCommand::settings, L"设置…", false}, {BarCommand::directory, L"打开个人词库目录", false}}};
+        {BarCommand::settings, L"设置…", false}, {BarCommand::directory, L"打开词库目录", false}}};
 }
 HICON mode_icon(bool chinese) {
     const int size = GetSystemMetrics(SM_CXSMICON);

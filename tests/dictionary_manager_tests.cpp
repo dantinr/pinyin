@@ -91,9 +91,9 @@ int main() {
         set_ime_learning(user, false);
         LearningDictionary dictionary(main_file, user); dictionary.refresh();
         check(!dictionary.enabled() && dictionary.users().empty() && contains(dictionary.lexicon(), "fukuceshici", "辅库测试词") &&
-            read(main_file) == bundled && !std::filesystem::exists(user), "auxiliary words depended on learning or modified main/personal data");
+            read(main_file) == bundled && read_user_dictionary(user).empty(), "auxiliary words depended on learning or modified main/personal data");
         manager.set_enabled("medical", false); dictionary.refresh();
-        check(!contains(dictionary.lexicon(), "fukuceshici", "辅库测试词"), "IME cache ignored a live disable");
+        check(contains(dictionary.lexicon(), "fukuceshici", "辅库测试词"), "legacy toggle affected migrated words");
         manager.set_enabled("medical", true); dictionary.refresh();
         check(contains(dictionary.lexicon(), "fukuceshici", "辅库测试词"), "IME cache ignored a live enable");
         std::cout << "PASS: " << checks << " supplementary dictionary/transaction/concurrency checks\n"; return 0;

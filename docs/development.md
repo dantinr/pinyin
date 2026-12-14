@@ -55,9 +55,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\unregister-ime
 
 ## 学习与并发存储
 
-TSF 输入成功确认后，通过 `LearningDictionary::remember` 保存完整词语或长句、完整读音和选择次数，以及明确分段选择的多音节词。原样 Enter 提交没有确认读音，不进入学习。学习开关在下一轮输入刷新，关闭后不使用个人学习词库，并丢弃待保存记录；用户主词库与主题辅词库仍独立加载。
+`src/unified_dictionary.cpp` 使用 Windows SDK 的 `winsqlite3`，以完整读音和文本为复合主键。`seed`、`weight`、`uses` 分别保存基础权重、导入权重、选择次数。静态词使用较大权重。成功确认上屏后，`LearningDictionary::remember` 把整段和明确选定的多音节词去重后，在同一事务中累加。清空学习时有权重的行保留，仅由学习生成的行删除。
 
-`src/user_store.cpp` 使用 Windows 独占文件锁保护短暂的读、合并与写入，并通过同目录临时文件原子替换发布完整快照，避免多应用覆盖彼此的词条。新一轮输入读取已发布快照，不获取写入锁；读取允许文件替换，写入遇到短暂拒绝时保留临时文件并重试。
+`UserStore` 写锁协调输入法、命令行和云同步。静态词编辑和选择次数分别使用版本号，下一轮输入仅按需刷新。全拼查询时按文本和读音汇总句中短词的依据。`Candidate::phrase_support` 只影响排序，不计入选择次数。见[从长句找回短词](personal-dictionaries.md#从已确认的长句找回短词)。
 
 读写失败不阻止上屏。正在运行的应用保留最后一次成功读取的词库，保存失败的学习暂存在内存，后续输入重试；应用退出前若一直未保存成功，这部分记录会丢失。损坏文件不会被空数据覆盖。“学习暂不可用”表示尚有读写失败。CLI 的 `--learn` 交互模式在整个会话持有写锁，调试时建议用独立 `--user` 文件。
 
@@ -65,7 +65,7 @@ TSF 输入成功确认后，通过 `LearningDictionary::remember` 保存完整�
 
 ## 模块与算法边界
 
-`include/pinyin/lexicon.hpp` 是词库接口，`src/lexicon.cpp` 实现解析、索引和排序，`src/sentence_decoder.cpp` 实现有界整句解码；`src/input_session.cpp` 是与平台无关的组合状态机；`src/user_store.cpp` 提供学习、导入及同步等路径共用的个人词库存储；`src/main.cpp` 是命令行入口。
+`include/pinyin/lexicon.hpp` 是词库接口，`src/lexicon.cpp` 实现解析、索引和排序，`src/sentence_decoder.cpp` 实现有界整句解码；`src/input_session.cpp` 是与平台无关的组合状态机；`src/user_store.cpp` 提供学习、导入及同步等路径共用的词库存储；`src/main.cpp` 是命令行入口。
 
 `src/ime/text_service.cpp` 接入 TSF，`candidate_window.cpp` 提供候选窗口及 UI 元素，`display_attribute.cpp` 提供组合下划线，`module.cpp` 提供 DLL 导出、COM 工厂和系统注册。`src/ime_demo.cpp` 与 `tests/tsf_text_store.hpp` 是开发测试宿主，实际 TSF DLL 不依赖测试宿主。
 
@@ -89,8 +89,8 @@ TSF 接口设计参考微软 [Text Service Registration](https://learn.microsoft
 ## 相关文档
 
 - [输入指南](input-guide.md)：按键与命令行调试。
-- [个人词库](personal-dictionaries.md)：导出、合并、学习及快照刷新。
-- [Agent 接口](agent-dictionaries.md)：主题辅词库与 JSON CLI。
+- [词库](personal-dictionaries.md)：导入、导出、学习及刷新。
+- [Agent 接口](agent-dictionaries.md)：统一词库与 JSON CLI。
 - [用户数据](user-data.md)：共享目录与旧数据迁移。
 - [云同步](cloud-sync.md)：独立后台程序、网络协议及合并规则。
 - [发布流程](releases.md)：版本、打包、升级与卸载。

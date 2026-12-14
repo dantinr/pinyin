@@ -50,8 +50,8 @@ int run_dictionary_cli(int argc, wchar_t* argv[], const std::filesystem::path& b
         command = argc > 1 ? utf8(argv[1]) : "help";
         if (command == "help" || command == "--help") {
             std::cout << "{\"schema\":1,\"ok\":true,\"command\":\"help\",\"commands\":["
-                "\"list\",\"validate\",\"import\",\"upsert\",\"remove\",\"enable\",\"disable\",\"export\",\"query\"],"
-                "\"documentation\":\"docs/agent-dictionaries.md\",\"defaultRoot\":\"%USERPROFILE%/PrivatePinyin/dictionaries\"}\n";
+                "\"list\",\"validate\",\"import\",\"upsert\",\"remove\",\"export\",\"query\"],"
+                "\"documentation\":\"docs/agent-dictionaries.md\",\"database\":\"%USERPROFILE%/PrivatePinyin/dictionary.db\"}\n";
             return 0;
         }
         std::map<std::wstring, std::wstring> options;
@@ -92,6 +92,37 @@ int run_dictionary_cli(int argc, wchar_t* argv[], const std::filesystem::path& b
             const auto file = pinyin::read_dictionary_file(path);
             result << ",\"path\":" << quoted(utf8(path.wstring())) << ",\"records\":" << file.records
                 << ",\"entries\":" << file.lexicon.size() << ",\"duplicates\":" << file.records - file.lexicon.size();
+        } else if (!options.count(L"--root")) {
+            if (options.count(L"--name") || options.count(L"--base") || replace || command=="enable" || command=="disable")
+                throw std::runtime_error("the active dictionary is unified; use lexicon help or an explicit --root for offline TSV files");
+            const auto path = pinyin::default_user_path();
+            pinyin::prepare_dictionary(path,bundled);
+            if (command == "list") {
+                const auto total = pinyin::dictionary_totals(path);
+                result << ",\"path\":" << quoted(utf8(path.wstring())) << ",\"entries\":" << total.readings
+                    << ",\"texts\":" << total.texts << ",\"selections\":" << total.selections;
+            } else if (command == "query") {
+                pinyin::LearningDictionary engine(bundled,path); engine.refresh();
+                const auto limit = options.count(L"--limit") ? number(options.at(L"--limit")) : 10;
+                const auto words = engine.lexicon().lookup_composition(utf8(required(L"--pinyin")),engine.users(),
+                    static_cast<std::size_t>(limit),pinyin::InputSession::recommendation_limit);
+                result << ",\"candidates\":[";
+                bool first = true;
+                for (const auto& word : words) {
+                    if (!first) result << ',';
+                    first = false;
+                    result << "{\"text\":" << quoted(word.text) << ",\"pinyin\":" << quoted(word.pronunciation)
+                        << ",\"weight\":" << word.weight << ",\"inputEnd\":" << word.input_end << '}';
+                }
+                result << ']';
+            } else if (command == "export") {
+                result << ",\"entries\":" << pinyin::export_dictionary(path,required(L"--file"),false);
+            } else if (command == "import") {
+                result << ",\"entries\":" << pinyin::import_dictionary(path,required(L"--file"));
+            } else {
+                pinyin::edit_dictionary(path,{utf8(required(L"--text")),utf8(required(L"--pinyin")),
+                    options.count(L"--weight") ? number(options.at(L"--weight")) : 100}, command=="remove");
+            }
         } else {
             const auto root = options.count(L"--root") ? std::filesystem::path(options.at(L"--root")) :
                 pinyin::default_dictionary_directory();
@@ -145,61 +176,6 @@ int run_dictionary_cli(int argc, wchar_t* argv[], const std::filesystem::path& b
         std::cout << result.str() << "}\n"; return 0;
     } catch (const std::exception& error) {
         std::cout << "{\"schema\":1,\"ok\":false,\"command\":" << quoted(command) << ",\"error\":" << quoted(error.what()) << "}\n";
-        return 1;
-    }
-}
-int run_personal_cli(int argc, wchar_t* argv[]) {
-    std::string command;
-    try {
-        command = argc > 1 ? utf8(argv[1]) : "help";
-        if (command == "help" || command == "--help") {
-            if (argc > 2) throw std::runtime_error("personal help does not accept options");
-            std::cout << "{\"schema\":1,\"ok\":true,\"command\":\"help\",\"commands\":[\"validate\",\"export\",\"merge\"],"
-                "\"documentation\":\"docs/personal-dictionaries.md\","
-                "\"defaultUser\":\"%USERPROFILE%/PrivatePinyin/words.user.tsv\"}\n";
-            return 0;
-        }
-        if (command != "validate" && command != "export" && command != "merge")
-            throw std::runtime_error("unknown personal command; use personal help");
-        std::map<std::wstring, std::wstring> options;
-        bool overwrite = false;
-        for (int i = 2; i < argc; ++i) {
-            const std::wstring key(argv[i]);
-            if (key == L"--overwrite") {
-                if (overwrite) throw std::runtime_error("duplicate --overwrite");
-                overwrite = true; continue;
-            }
-            if (key != L"--file" && key != L"--user") throw std::runtime_error("unknown personal option");
-            if (++i >= argc || !*argv[i] || std::wstring(argv[i]).compare(0, 2, L"--") == 0)
-                throw std::runtime_error("missing personal option value");
-            if (!options.emplace(key, argv[i]).second) throw std::runtime_error("duplicate personal option");
-        }
-        if (!options.count(L"--file")) throw std::runtime_error("--file is required");
-        if (overwrite && command != "export") throw std::runtime_error("--overwrite is only supported by export");
-        if (command == "validate" && options.count(L"--user")) throw std::runtime_error("validate does not accept --user");
-        const auto file = std::filesystem::absolute(options.at(L"--file"));
-        std::ostringstream result;
-        result << "{\"schema\":1,\"ok\":true,\"command\":" << quoted(command)
-            << ",\"path\":" << quoted(utf8(file.wstring()));
-        if (command == "validate") {
-            const auto incoming = pinyin::read_personal_dictionary_file(file);
-            result << ",\"records\":" << incoming.records << ",\"entries\":" << incoming.users.size()
-                << ",\"duplicates\":" << incoming.records - incoming.users.size();
-        } else {
-            const auto user = options.count(L"--user") ? std::filesystem::absolute(options.at(L"--user")) : pinyin::default_user_path();
-            result << ",\"user\":" << quoted(utf8(user.wstring()));
-            if (command == "export") result << ",\"entries\":" << pinyin::export_user_dictionary(user, file, overwrite);
-            else {
-                const auto merged = pinyin::merge_user_dictionary(user, file);
-                result << ",\"imported\":" << merged.imported << ",\"added\":" << merged.added
-                    << ",\"updated\":" << merged.updated << ",\"unchanged\":" << merged.unchanged
-                    << ",\"total\":" << merged.total << ",\"backup\":" << quoted(utf8(merged.backup.wstring()));
-            }
-        }
-        std::cout << result.str() << "}\n"; return 0;
-    } catch (const std::exception& error) {
-        std::cout << "{\"schema\":1,\"ok\":false,\"command\":" << quoted(command)
-            << ",\"error\":" << quoted(error.what()) << "}\n";
         return 1;
     }
 }

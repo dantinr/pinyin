@@ -159,9 +159,8 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
     // Rank full spellings ahead of stored words that only match by initials
     // (e.g. a + n versus ai + ni). The synthesized beam has at most 16 paths.
     std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-        if (a.abbreviations != b.abbreviations) return a.abbreviations < b.abbreviations;
-        if (a.synthesized != b.synthesized) return !a.synthesized;
-        return false;
+        // Preserve lookup's personal ordering ahead of newly generated paths.
+        return a.abbreviations < b.abbreviations;
     });
     if (result.size() > limit) result.resize(limit);
     return result;

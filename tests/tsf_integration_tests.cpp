@@ -73,7 +73,7 @@ int wmain(int argc, wchar_t* argv[]) {
             "fresh TSF learning settings were not enabled by default");
         {
             Harness ime(argv[1]); ime.type("ruhe"); choose(ime, L"如");
-            check(!std::filesystem::exists(user_path), "default learning saved an incomplete phrase");
+            check(personal_words(user_path).empty(), "default learning saved an incomplete phrase");
             choose(ime, L"荷");
             check(ime.store->text == L"如荷" && personal_words(user_path).at({"ru he", "如荷"}) == 1,
                 "fresh TSF did not automatically learn without an on command");

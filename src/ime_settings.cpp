@@ -25,7 +25,7 @@ void set_enabled(const std::filesystem::path& flag, bool enabled) {
 }
 }
 std::filesystem::path punctuation_flag(const std::filesystem::path& user_path) {
-    auto flag = user_path; flag += L".punctuation.disabled"; return flag;
+    auto flag = settings_prefix(user_path); flag += L".punctuation.disabled"; return flag;
 }
 ImeSettings read_ime_settings(const std::filesystem::path& user_path) {
     ImeSettings result;
@@ -42,21 +42,21 @@ void set_chinese_punctuation(const std::filesystem::path& user_path, bool enable
     set_enabled(punctuation_flag(user_path), enabled);
 }
 std::filesystem::path automatic_english_flag(const std::filesystem::path& user_path) {
-    auto flag = user_path; flag += L".automatic-english.disabled"; return flag;
+    auto flag = settings_prefix(user_path); flag += L".automatic-english.disabled"; return flag;
 }
 void set_automatic_english(const std::filesystem::path& user_path, bool enabled) {
     if (user_path.empty()) throw std::runtime_error("user dictionary path is unavailable");
     set_enabled(automatic_english_flag(user_path), enabled);
 }
 std::filesystem::path icon_rotation_flag(const std::filesystem::path& user_path) {
-    auto flag = user_path; flag += L".icon-rotation.enabled"; return flag;
+    auto flag = settings_prefix(user_path); flag += L".icon-rotation.enabled"; return flag;
 }
 void set_icon_rotation(const std::filesystem::path& user_path, bool enabled) {
     if (user_path.empty()) throw std::runtime_error("user dictionary path is unavailable");
     set_enabled(icon_rotation_flag(user_path), !enabled);
 }
 std::filesystem::path candidate_colors_path(const std::filesystem::path& user_path) {
-    auto path = user_path; path += L".candidate-colors"; return path;
+    auto path = settings_prefix(user_path); path += L".candidate-colors"; return path;
 }
 CandidateColors read_candidate_colors(const std::filesystem::path& user_path) noexcept {
     try {

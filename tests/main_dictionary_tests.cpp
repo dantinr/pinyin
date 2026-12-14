@@ -27,86 +27,77 @@ int main() {
     try {
         testing::TestWorkspace workspace;
         const auto base = workspace.root / L"base.tsv", user = default_user_path();
-        const auto main = main_dictionary_path(user);
-        write(base, "# original main dictionary\n基础词\tji chu ci\t90\n电脑\tdian nao\t400\n重载\tchong zai\t20\n");
-        const auto original_base = read(base);
-        const UserDictionary words{{{"dian nao", "电脑"}, 8}, {{"qian ru", "嵌入"}, 1000000000},
-            {{"chong zai", "重载"}, 3}, {{"zhong zai", "重载"}, 2}};
-        { UserStore store(user); store.save(words); }
-        const auto original_user = read(user);
-        set_ime_learning(user, false);
-        LearningDictionary active(base, user); active.refresh();
-        check(!std::filesystem::exists(main) && active.lexicon().lookup("qianru").empty(),
-            "ordinary lookup created or invented a user main dictionary");
-        const auto result = merge_user_into_main(base, user);
-        check(result.imported == 4 && result.added == 2 && result.unchanged == 2 && result.total == 5,
-            "main dictionary merge counts are incorrect");
-        check(result.path == main && read(result.backup) == original_base,
-            "first merge did not back up the original bundled main dictionary");
-        check(read(base) == original_base && read(user) == original_user && !ime_learning_enabled(user),
-            "merging changed bundled files, user selection counts or the privacy switch");
-        const auto merged = read_dictionary_file(main);
-        check(merged.lexicon.lookup("diannao").front().weight == 400 &&
-            merged.lexicon.lookup("qianru").front().weight == 12000,
-            "merge confused usage counts with weights or changed existing weights");
-        check(merged.lexicon.lookup("chongzai").front().pronunciation == "chong zai" &&
-            merged.lexicon.lookup("zhongzai").front().pronunciation == "zhong zai",
-            "main merge lost a distinct pronunciation");
-        rejects([&] { read_personal_dictionary_file(main); }, "sorting weights were accepted as personal usage counts");
-        const auto first_main = read(main);
-        const auto repeated = merge_user_into_main(base, user);
-        check(repeated.added == 0 && repeated.unchanged == 4 && repeated.backup.empty() && read(main) == first_main,
-            "repeated main merge rewrote data, added duplicates or created a backup");
-        active.refresh();
-        check(!active.enabled() && active.users().empty() && active.lexicon().lookup("qianru").front().text == "嵌入",
-            "running input method did not refresh the main dictionary while learning was disabled");
+        const auto root = user.parent_path();
+        const auto old = root / L"words.user.tsv", main = root / L"main.tsv";
+        std::filesystem::create_directories(root / L"dictionaries");
+        write(base, "同意\ttong yi\t8000\n统一\ttong yi\t3000\n电脑\tdian nao\t400\n");
+        write(main, "统一\ttong yi\t3000\n自定义\tzi ding yi\t12000\n统一格式\ttong yi ge shi\t12000\n");
+        write(old, "电脑\tdian nao\t15\n统一格式\ttong yi ge shi\t1\n我来统一设置\two lai tong yi she zhi\t1\n");
+        write(root / L"words.user.tsv.local-sync.enabled","v1\n");
+        write(root / L"dictionaries"/L"tech.tsv","电脑\tdian nao\t900\n芯片\txin pian\t800\n");
+        write(root / L"dictionaries"/L"paused.tsv","停用\tting yong\t9999\n");
+        write(root / L"dictionaries"/L"paused.tsv.disabled","");
+        const auto before = read(old), original = read(main);
+        prepare_dictionary(user,base);
+        const auto totals = dictionary_totals(user);
+        check(totals.texts == 7 && totals.readings == 7 && totals.selections == 17,"wrong unified totals");
+        check(!std::filesystem::exists(root / L"words.user.tsv.local-sync.enabled"),"legacy worker not retired");
+        check(read(old)==before && read(main)==original,"migration modified originals");
+        LearningDictionary one(base,user); one.refresh();
+        auto lookup = [&](const char* spelling) { return one.lexicon().lookup(spelling,one.users()); };
+        check(lookup("diannao").at(0).selections==15 && lookup("diannao").at(0).weight==900,"counts confused with weights");
+        check(lookup("tingyong").empty() && lookup("xinpian").at(0).text=="芯片","disabled dictionary migrated");
+        check(lookup("tongyi").at(0).text=="统一" && lookup("tongyi").at(0).phrase_support==2,"sentence duplicated or lost");
+        check(lookup("zidingyi").at(0).selections==0,"main weight became a selection");
+        check(one.remember({InputAction::commit,"电脑","dian nao"}),"cannot learn in database");
+        prepare_dictionary(user,base);
+        check(read_user_dictionary(user).at({"dian nao","电脑"})==16,"reopen reset a selection");
+        set_ime_learning(user,false); one.refresh();
+        check(one.users().empty() && lookup("diannao").at(0).selections==0 && lookup("zidingyi").size()==1 &&
+            lookup("wolaitongyishezhi").empty(),"opt out removed stored vocabulary or retained private history");
+        set_ime_learning(user,true); one.refresh();
         {
-            UserStore store(user); auto updated = words; updated[{"he bing xin ci", "合并新词"}] = 1; store.save(updated);
+            UserStore busy(user);
+            check(!one.remember({InputAction::commit,"电脑","dian nao"}) &&
+                one.users().at({"dian nao","电脑"})==17, "writer contention dropped pending selection");
+            one.refresh();
+            check(one.users().at({"dian nao","电脑"})==17, "busy read double-counted pending selection");
         }
-        const auto added = merge_user_into_main(base, user);
-        check(added.added == 1 && added.unchanged == 4 && read(added.backup) == first_main,
-            "subsequent merge did not preserve the previous main dictionary in its backup");
-        active.refresh();
-        check(!active.lexicon().lookup("hebingxinci").empty(), "running main cache missed another merge");
-        const auto valid_main = read(main);
-        write(main, "损坏\tinvalid\t1\n"); active.refresh();
-        check(!active.lexicon().lookup("qianru").empty(), "a damaged main dictionary cleared the last valid cache");
-        rejects([&] { merge_user_into_main(base, user); }, "merge overwrote a damaged existing main dictionary");
-        check(read(main) == "损坏\tinvalid\t1\n", "failed merge replaced the damaged original");
-        write(main, valid_main); active.refresh();
-        const auto before_invalid = read(main);
-        write(user, "错误\tinvalid\t1\n");
-        rejects([&] { merge_user_into_main(base, user); }, "invalid personal input was accepted");
-        check(read(main) == before_invalid, "invalid personal input modified the main dictionary");
-        { UserStore store(user); store.save(words); }
-        {
-            UserStore held(main);
-            rejects([&] { merge_user_into_main(base, user); }, "another main merge bypassed the writer lock");
-        }
-        const auto blocked_user = workspace.root / L"blocked" / L"words.user.tsv";
-        { UserStore store(blocked_user); store.save(words); }
-        write(blocked_user.parent_path() / L"backups", "not a directory");
-        rejects([&] { merge_user_into_main(base, blocked_user); }, "merge continued after backup creation failed");
-        check(!std::filesystem::exists(main_dictionary_path(blocked_user)), "failed backup published a main dictionary");
-        const auto alias_user = workspace.root / L"alias" / L"words.user.tsv";
-        { UserStore store(alias_user); store.save(words); }
-        check(CreateHardLinkW(main_dictionary_path(alias_user).c_str(), alias_user.c_str(), nullptr) != 0,
-            "cannot create main dictionary alias fixture");
-        rejects([&] { merge_user_into_main(base, alias_user); }, "main merge overwrote an aliased personal dictionary");
-        const auto concurrent_root = workspace.root / L"concurrent";
-        const auto first_user = concurrent_root / L"first.user.tsv", second_user = concurrent_root / L"second.user.tsv";
-        { UserStore store(first_user); store.save({{{"bing fa jia", "并发甲"}, 1}}); }
-        { UserStore store(second_user); store.save({{{"bing fa yi", "并发乙"}, 1}}); }
-        std::atomic<unsigned> failures{0};
-        auto merge = [&](const auto& source) { try { merge_user_into_main(base, source); } catch (...) { ++failures; } };
-        std::thread first(merge, first_user), second(merge, second_user); first.join(); second.join();
-        const auto concurrent = read_dictionary_file(main_dictionary_path(first_user));
-        check(!failures && concurrent.lexicon.size() == 5 && !concurrent.lexicon.lookup("bingfajia").empty() &&
-            !concurrent.lexicon.lookup("bingfayi").empty(), "concurrent main merges lost an application's additions");
-        std::filesystem::remove(main); active.refresh();
-        check(active.lexicon().lookup("qianru").empty() && !active.lexicon().lookup("diannao").empty(),
-            "removing the custom main dictionary did not restore the bundled dictionary");
-        std::cout << "PASS: " << checks << " main dictionary merge/backup/reload/concurrency checks\n";
+        one.refresh(); one.refresh();
+        check(read_user_dictionary(user).at({"dian nao","电脑"})==17, "retry did not publish exactly once");
+        const auto copy = workspace.root / L"export.tsv";
+        check(export_dictionary(user,copy,false)==7, "incomplete unified export");
+        rejects([&]{ export_dictionary(user,user,true); }, "overwrote active database");
+        const auto fresh = workspace.root / L"new" / L"dictionary.db";
+        prepare_dictionary(fresh,base);
+        import_dictionary(fresh,copy); import_dictionary(fresh,copy);
+        check(dictionary_totals(fresh).readings==7 && read_user_dictionary(fresh)==read_user_dictionary(user),
+            "backup restore lost weights or inflated counts");
+        edit_dictionary(user,{"芯片","xin pian",0},true); one.refresh();
+        check(lookup("xinpian").empty(),"running app failed to load edits");
+        write(base,"新增\txin zeng\t80\n电脑\tdian nao\t500\n");
+        prepare_dictionary(user,base); one.refresh();
+        check(lookup("xinzeng").size()==1 && lookup("xinpian").empty() && lookup("diannao").at(0).selections==17,
+            "seed update restored a deleted word or lost counts");
+        { UserStore store(user); store.save({}); }
+        prepare_dictionary(user,base); one.refresh();
+        check(one.users().empty() && lookup("zidingyi").size()==1 && lookup("wolaitongyishezhi").empty(),
+            "cleared learning was resurrected from original files");
+        const auto broken = workspace.root / L"broken" / L"dictionary.db";
+        std::filesystem::create_directories(broken.parent_path());
+        write(broken.parent_path()/L"words.user.tsv","不合法\tbad\t10\n");
+        rejects([&]{prepare_dictionary(broken,base);},"invalid legacy data marked migrated");
+        write(broken.parent_path()/L"words.user.tsv","电脑\tdian nao\t3\n");
+        prepare_dictionary(broken,base);
+        check(read_user_dictionary(broken).at({"dian nao","电脑"})==3,"migration was not retried");
+        LearningDictionary two(base,user); two.refresh();
+        auto type = [&](LearningDictionary& engine) {
+            for (int i=0;i<10;++i) engine.remember({InputAction::commit,"电脑","dian nao"});
+        };
+        std::thread a(type,std::ref(one)), b(type,std::ref(two)); a.join(); b.join();
+        one.refresh(); two.refresh();
+        check(read_user_dictionary(user).at({"dian nao","电脑"})==20,"two apps lost concurrent selections");
+        std::cout << "PASS: " << checks << " unified storage checks\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL after " << checks << " checks: " << error.what() << '\n'; return 1;

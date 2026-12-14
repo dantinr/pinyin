@@ -112,18 +112,36 @@ Candidate ranked(const Entry& entry, const UserDictionary& users) {
         2.0 * std::log1p(static_cast<double>(candidate.selections));
     return candidate;
 }
+int priority(const Candidate& word) {
+    // Explicit choices outrank inference. A single incidental substring must
+    // not unseat a stored word, even if repeated within the same sentence.
+    if (!word.completed && word.selections) return 0;
+    if (word.phrase_support >= 2) return 1;
+    if (word.synthesized) return 4;
+    return word.completed ? 3 : 2;
+}
 bool preferred(const Candidate& a, const Candidate& b) {
     // Preserve full-pinyin choices when an input can also be read as initials.
     if (a.abbreviations != b.abbreviations) return a.abbreviations < b.abbreviations;
-    if (a.synthesized != b.synthesized) return !a.synthesized;
-    // Exact stored readings precede completions even if the latter were learned.
-    // Synthesized sentences use their word scores and a completion penalty.
-    if (!a.synthesized && !b.synthesized && a.completed != b.completed) return !a.completed;
+    if (priority(a) != priority(b)) return priority(a) < priority(b);
+    if (a.phrase_support >= 2 && !a.selections && a.phrase_support != b.phrase_support)
+        return a.phrase_support > b.phrase_support;
     // A confirmed personal word is useful immediately, even if its base weight
     // is low. Frequency breaks ties among learned words and among other words.
     if (!!a.selections != !!b.selections) return !!a.selections;
     if (a.score != b.score) return a.score > b.score;
-    return a.text < b.text;
+    if (a.text != b.text) return a.text < b.text;
+    return a.phrase_support > b.phrase_support;
+}
+void surface_phrase_match(std::vector<Candidate>& words) {
+    // A main-only sentence might have been used many times before merging.
+    // Keep one such match visible without replacing the default or explicit choices.
+    const auto found = std::find_if(words.begin(), words.end(),
+        [](const Candidate& word) { return word.phrase_support != 0; });
+    if (found == words.end() || found->phrase_support != 1 || found->selections) return;
+    auto slot = words.begin();
+    while (slot != found && (slot->selections || slot - words.begin() < 2)) ++slot;
+    if (slot != found) std::rotate(slot, found, found + 1);
 }
 std::vector<std::size_t> han_boundaries(const std::string& text) {
     try { validate_text(text); }
@@ -305,20 +323,44 @@ std::vector<Candidate> Lexicon::lookup(const std::string& input, const UserDicti
     std::vector<Candidate> result;
     for (auto& item : unique) result.push_back(std::move(item.second));
     std::sort(result.begin(), result.end(), preferred);
+    surface_phrase_match(result);
     if (result.size() > limit) result.resize(limit);
     return result;
 }
 
+void Lexicon::index_merged_phrases(std::size_t first) {
+    merged_phrases_.clear();
+    // Only main entries absent from the bundled lexicon were appended. Index
+    // each pair of adjacent syllables to avoid scanning common syllables on every key.
+    for (auto id = first; id < entries_.size(); ++id) {
+        const auto& reading = entries_[id].pronunciation;
+        if (std::count(reading.begin(), reading.end(), ' ') < 2) continue;
+        std::istringstream parts(reading);
+        std::string first_part, second_part;
+        parts >> first_part;
+        while (parts >> second_part) {
+            auto key = first_part + second_part;
+            // Coarse filter for lue/nue aliases. collect() checks exact boundaries and readings.
+            std::replace(key.begin(), key.end(), 'v', 'u');
+            auto& ids = merged_phrases_[key];
+            if (ids.empty() || ids.back() != id) ids.push_back(id);
+            first_part = second_part;
+        }
+    }
+}
+
 std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, const UserDictionary& users) const {
-    std::vector<Candidate> result;
-    for (const auto& personal : users) {
-        const auto& text = personal.first.second;
+    if (query.size() < 2 || (users.empty() && merged_phrases_.empty())) return {};
+    UserDictionary support;
+    const auto collect = [&](const std::string& text, const std::string& full_reading, std::uint64_t uses) {
+        if (full_reading.find(query.front()) == std::string::npos) return;
         const auto offsets = han_boundaries(text);
-        if (offsets.size() < 4) continue;
-        std::istringstream reading(personal.first.first);
+        if (offsets.size() < 4) return;
+        std::istringstream reading(full_reading);
         std::vector<std::string> parts;
         for (std::string part; reading >> part;) parts.push_back(std::move(part));
-        if (parts.size() + 1 != offsets.size()) continue;
+        if (parts.size() + 1 != offsets.size()) return;
+        std::set<UserKey> seen;
         for (std::size_t start = 0; start + 1 < parts.size(); ++start) {
             std::size_t consumed = 0;
             std::string pronunciation;
@@ -332,17 +374,49 @@ std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, con
                     const auto fragment = text.substr(offsets[start], offsets[end + 1] - offsets[start]);
                     const auto known = word_readings_.find(fragment);
                     if (known != word_readings_.end() && !known->second.count(pronunciation)) break;
-                    if (entry_index_.count({pronunciation, fragment})) break;
-                    Candidate candidate;
-                    candidate.text = fragment; candidate.pronunciation = pronunciation;
-                    candidate.weight = 1; candidate.input_end = consumed; candidate.synthesized = true;
-                    candidate.score = std::log1p(static_cast<double>(personal.second));
-                    result.push_back(std::move(candidate));
+                    const auto inserted = seen.emplace(pronunciation, fragment);
+                    if (inserted.second) support[*inserted.first] += uses;
                     break;
                 }
                 if (query[consumed] == '\'') ++consumed;
             }
         }
+    };
+    for (const auto& personal : users)
+        collect(personal.first.second, personal.first.first, personal.second);
+    // A merged phrase has no remaining count. Give it one vote only when
+    // there is no live personal copy (e.g. after a manual merge).
+    std::set<std::size_t> sources;
+    std::string prefix;
+    for (const char letter : query) {
+        if (letter == '\'') continue;
+        prefix += letter == 'v' ? 'u' : letter;
+        const auto it = merged_phrases_.lower_bound(prefix);
+        if (it == merged_phrases_.end() || it->first.compare(0, prefix.size(), prefix) != 0) break;
+        if (it->first == prefix)
+            sources.insert(it->second.begin(), it->second.end());
+    }
+    for (const auto id : sources) {
+        const auto& phrase = entries_[id];
+        if (!users.count({phrase.pronunciation, phrase.text}))
+            collect(phrase.text, phrase.pronunciation, 1);
+    }
+    std::vector<Candidate> result;
+    for (const auto& item : support) {
+        const auto stored = entry_index_.find(item.first);
+        Candidate candidate;
+        if (stored != entry_index_.end()) {
+            candidate = ranked(entries_[stored->second], users);
+        } else {
+            candidate.text = item.first.second;
+            candidate.pronunciation = item.first.first;
+            candidate.weight = 1;
+            candidate.synthesized = true;
+            candidate.score = std::log1p(static_cast<double>(item.second));
+        }
+        candidate.input_end = query.size();
+        candidate.phrase_support = item.second;
+        result.push_back(std::move(candidate));
     }
     return result;
 }
@@ -445,10 +519,9 @@ std::vector<Candidate> Lexicon::lookup_composition(const std::string& input,
             if (precision(a) != precision(b)) return precision(a) < precision(b);
         }
         if (a.input_end != b.input_end) return a.input_end > b.input_end;
-        if (a.abbreviations != b.abbreviations) return a.abbreviations < b.abbreviations;
-        if (a.synthesized != b.synthesized) return !a.synthesized;
         return preferred(a, b);
     });
+    surface_phrase_match(result);
     // Count only unique recommendations that actually make the list.
     std::set<std::string> displayed;
     std::size_t recommendations = 0;

@@ -57,12 +57,12 @@ bool read_line(std::string& line) {
 void usage() {
     std::cout << "Windows 中文拼音输入法：词库工具\n"
         "用法：private_pinyin [--dict 文件] [--learn | --no-learn] [--user 文件] [--query 拼音 | --sentence 拼音]\n"
-        "命令行交互默认不读取或写入用户词库；--learn 显式开启本地学习。\n"
+        "命令行交互默认不读取或写入词库；--learn 显式开启本地学习。\n"
         "系统输入法默认开启本地学习；设置：--ime-learning on|off|status|clear。\n"
         "Agent 词库入口：private_pinyin lexicon help；所有 lexicon 子命令返回 JSON。\n"
         "交互：输入拼音查词；输入候选编号确认；/add 拼音 词语；/clear；/help；/quit。\n"
         "多音节自造词请用分隔符，例如：/add yin'si 隐私\n"
-        "--query 查询完整词条；--sentence 生成离线整句候选；两者均不读取或保存个人词库。\n"
+        "--query 查询完整词条；--sentence 生成离线整句候选；两者均不读取或保存学习记录。\n"
         "支持全拼、简拼和混输，例如 nihao / nh / nhao；zh/ch/sh 也可缩写为 z/c/s。\n"
         "支持末尾音节补全，例如 niha → 你好、beijin → 北京；不预测后续音节。\n"
         "自造词读音仍需填写完整音节；暂不支持模糊音或纠错。\n";
@@ -90,8 +90,6 @@ int wmain(int argc, wchar_t* argv[]) {
     try {
         if (argc > 1 && std::wstring(argv[1]) == L"lexicon")
             return run_dictionary_cli(argc - 1, argv + 1, executable_directory() / L"data" / L"base.tsv");
-        if (argc > 1 && std::wstring(argv[1]) == L"personal")
-            return run_personal_cli(argc - 1, argv + 1);
         auto dictionary = executable_directory() / L"data" / L"base.tsv";
         std::filesystem::path user_path;
         std::string query;
@@ -124,14 +122,16 @@ int wmain(int argc, wchar_t* argv[]) {
         if (!ime_learning.empty()) {
             if (query_mode || learning_specified) throw std::runtime_error("IME settings cannot be combined with query/CLI learning");
             if (user_path.empty()) user_path = pinyin::default_user_path();
+            if (ime_learning == "clear" && pinyin::unified_path(user_path))
+                pinyin::prepare_dictionary(user_path,dictionary);
             if (ime_learning == "on" || ime_learning == "off") {
                 pinyin::set_ime_learning(user_path, ime_learning == "on");
             } else if (ime_learning == "clear") {
                 if (std::filesystem::exists(user_path)) { pinyin::UserStore store(user_path, 100); store.save({}); }
-                std::cout << "系统输入法个人词条和选择次数已清空。\n"; return 0;
+                std::cout << "系统输入法学习记录已清空，基础词和导入词保留。\n"; return 0;
             } else if (ime_learning != "status") throw std::runtime_error("use --ime-learning on|off|status|clear");
             std::cout << "系统输入法本地学习" << (pinyin::ime_learning_enabled(user_path) ? "已开启" : "已关闭（无痕）") << "。\n";
-            std::cout << "设置在下一轮拼音输入时生效；关闭后不读取或写入个人词库。\n";
+            std::cout << "设置在下一轮拼音输入时生效；关闭后不读取或写入学习记录。\n";
             return 0;
         }
         pinyin::Lexicon base;
@@ -145,13 +145,17 @@ int wmain(int argc, wchar_t* argv[]) {
         pinyin::UserDictionary users;
         if (learning) {
             if (user_path.empty()) user_path = pinyin::default_user_path();
+            if (pinyin::unified_path(user_path)) {
+                pinyin::prepare_dictionary(user_path,dictionary);
+                base = pinyin::dictionary_words(user_path,true);
+            }
             store = std::make_unique<pinyin::UserStore>(user_path);
             users = store->load();
         }
         auto active = with_users(base, users);
         usage();
         std::cout << "已加载 " << base.size() << " 条基础词；学习" << (learning ? "已开启" : "已关闭（无痕）") << "。\n";
-        if (store) std::cout << "用户词库：" << utf8(store->path().wstring()) << '\n';
+        if (store) std::cout << "词库：" << utf8(store->path().wstring()) << '\n';
         std::vector<pinyin::Candidate> candidates;
         for (std::string line; std::cout << "> " << std::flush, read_line(line);) {
             if (line.empty()) continue;
@@ -159,12 +163,12 @@ int wmain(int argc, wchar_t* argv[]) {
                 if (line == "/quit") break;
                 if (line == "/help") { usage(); continue; }
                 if (line == "/clear") {
-                    if (!store) { std::cout << "学习未开启，没有已加载的用户词库。\n"; continue; }
+                    if (!store) { std::cout << "学习未开启，没有已加载的词库。\n"; continue; }
                     store->save({});
                     users.clear();
                     active = base;
                     candidates.clear();
-                    std::cout << "个人词条和选择次数已清空。\n";
+                    std::cout << "学习记录已清空，基础词和导入词保留。\n";
                     continue;
                 }
                 if (line.rfind("/add ", 0) == 0) {
@@ -192,6 +196,7 @@ int wmain(int argc, wchar_t* argv[]) {
                         auto updated = users;
                         pinyin::learn(updated, word);
                         store->save(updated);
+                        active.add({word.text,word.pronunciation,1});
                         users = std::move(updated);
                     }
                     std::cout << "确认：" << word.text << '\n';

@@ -15,6 +15,7 @@ public static class MainMergeWindow {
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rectangle rectangle);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr context, uint flags);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr window, int identifier);
@@ -39,51 +40,16 @@ public static class MainMergeWindow {
     }
 }
 '@
-function Wait-Dialog([uint32]$OwnerId, [string]$Title, [int]$Button = 0, [switch]$MessageBox) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+function Wait-Dialog([uint32]$OwnerId, [string]$Title) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
         $window = [MainMergeWindow]::Find($OwnerId, $Title)
-        if ($window -ne [IntPtr]::Zero) {
-            $ready = if ($Button) { [MainMergeWindow]::GetDlgItem($window, $Button) } else {
-                $primary = [MainMergeWindow]::GetDlgItem($window, 1)
-                if ($primary -ne [IntPtr]::Zero) { $primary } else { [MainMergeWindow]::GetDlgItem($window, 2) }
-            }
-            if ($ready -ne [IntPtr]::Zero) {
-                # MessageBox creates its buttons before the body text control.
-                # Wait for the complete message before checking its contents.
-                if ($MessageBox) {
-                    $body = [MainMergeWindow]::GetDlgItem($window, 65535)
-                    if ($body -eq [IntPtr]::Zero -or -not [MainMergeWindow]::Text($body)) {
-                        Start-Sleep -Milliseconds 40
-                        continue
-                    }
-                }
-                return $window
-            }
+        if ($window -ne [IntPtr]::Zero -and [MainMergeWindow]::Content($window).Contains('已记录选择')) {
+            return $window
         }
-        Start-Sleep -Milliseconds 40
+        Start-Sleep -Milliseconds 50
     } while ([DateTime]::UtcNow -lt $deadline)
-    $content = if ($window -ne [IntPtr]::Zero) { [MainMergeWindow]::Content($window) } else { 'window not found' }
-    throw "Missing dialog or button $Button in ${Title}: $content"
-}
-function Click([IntPtr]$Window, [int]$Identifier) {
-    $control = [MainMergeWindow]::GetDlgItem($Window, $Identifier)
-    if ($control -eq [IntPtr]::Zero) { throw ("Missing button $Identifier in " + [MainMergeWindow]::Text($Window)) }
-    if (-not [MainMergeWindow]::PostMessage($control, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)) {
-        throw "Cannot click button: $Identifier"
-    }
-}
-function Wait-Closed([IntPtr]$Window) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(5)
-    while ([MainMergeWindow]::IsWindow($Window)) {
-        if ([DateTime]::UtcNow -ge $deadline) { throw ('Dialog did not close: ' + [MainMergeWindow]::Text($Window)) }
-        Start-Sleep -Milliseconds 40
-    }
-}
-function Close-Result([IntPtr]$Window) {
-    $identifier = if ([MainMergeWindow]::GetDlgItem($Window, 1) -ne [IntPtr]::Zero) { 1 } else { 2 }
-    Click $Window $identifier
-    Wait-Closed $Window
+    throw 'Settings did not load the migrated dictionary.'
 }
 $null = [MainMergeWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
 $temporaryBase = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
@@ -105,55 +71,27 @@ try {
     $process = [Diagnostics.Process]::Start($start)
     $null = $process.WaitForInputIdle(10000)
     $main = Wait-Dialog $process.Id '隐私拼音 · 设置'
-    Click $main 1006
-    $confirmation = Wait-Dialog $process.Id '确认合并到主词库' 6 -MessageBox
-    $content = [MainMergeWindow]::Content($confirmation)
-    if (-not $content.Contains($userFile) -or -not $content.Contains($mainFile) -or
-        -not $content.Contains('备份') -or -not $content.Contains('选择次数保留')) {
-        throw 'Merge confirmation did not explain its source, destination, backup and preservation rules.'
+    $content = [MainMergeWindow]::Content($main)
+    if ($content -match '个人词库|合并词库|定时同步|清空个人' -or $content -notmatch '导出词库' -or
+        $content -notmatch '导入词库' -or $content -notmatch '已记录选择 9 次') {
+        throw "Unexpected unified dictionary settings: $content"
     }
-    if (([MainMergeWindow]::SendMessage($confirmation, 0x400, [IntPtr]::Zero, [IntPtr]::Zero).ToInt64() -band 0xffff) -ne 7) {
-        throw 'Confirmation did not default to No.'
-    }
-    if (Test-Path -LiteralPath $mainFile) { throw 'Main dictionary was modified before confirmation.' }
+    if (-not (Test-Path (Join-Path $userRoot 'dictionary.db')) -or (Test-Path $mainFile)) { throw 'Expected one live database' }
+    if ((Get-FileHash -LiteralPath $userFile).Hash -ne $originalUser) { throw 'Migration changed original data' }
+    # Render this isolated test dialog off-screen, without activating it.
+    $null = [MainMergeWindow]::SetWindowPos($main, [IntPtr]::Zero, -30000, -30000, 0, 0, 0x55)
     $bounds = [MainMergeWindow+Rectangle]::new()
-    $null = [MainMergeWindow]::GetWindowRect($confirmation, [ref]$bounds)
-    $bitmap = [Drawing.Bitmap]::new($bounds.Right - $bounds.Left, $bounds.Bottom - $bounds.Top)
+    $null = [MainMergeWindow]::GetWindowRect($main, [ref]$bounds)
+    $bitmap = [Drawing.Bitmap]::new($bounds.Right - $bounds.Left, $bounds.Bottom - $bounds.Top, [Drawing.Imaging.PixelFormat]::Format24bppRgb)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     $context = $graphics.GetHdc()
-    try { if (-not [MainMergeWindow]::PrintWindow($confirmation, $context, 2)) { throw 'Cannot capture merge confirmation.' } }
+    try { if (-not [MainMergeWindow]::PrintWindow($main, $context, 2)) { throw "Cannot capture settings." } }
     finally { $graphics.ReleaseHdc($context); $graphics.Dispose() }
     try { $bitmap.Save([IO.Path]::GetFullPath($Screenshot), [Drawing.Imaging.ImageFormat]::Png) }
     finally { $bitmap.Dispose() }
-    Click $confirmation 7
-    Wait-Closed $confirmation
-    if (Test-Path -LiteralPath $mainFile) { throw 'Cancelling merge created a main dictionary.' }
-    if ((Get-FileHash -LiteralPath $userFile).Hash -ne $originalUser) { throw 'Cancelling merge changed user words.' }
-    Click $main 1006
-    $confirmation = Wait-Dialog $process.Id '确认合并到主词库' 6 -MessageBox
-    Click $confirmation 6
-    $result = Wait-Dialog $process.Id '合并到主词库' -MessageBox
-    if (-not (Test-Path -LiteralPath $mainFile) -or -not ([IO.File]::ReadAllText($mainFile)).Contains("用户合并测试词`tyong hu he bing ce shi ci`t12000")) {
-        throw 'Confirmed merge did not copy the current personal word to the main dictionary.'
-    }
-    if ((Get-FileHash -LiteralPath $userFile).Hash -ne $originalUser) { throw 'Merging changed personal selection counts.' }
-    $backups = @(Get-ChildItem -LiteralPath (Join-Path $userRoot 'backups') -Filter 'main.*.tsv')
-    if ($backups.Count -ne 1) { throw 'Confirmed merge did not create exactly one main backup.' }
-    Close-Result $result
-    $savedMain = (Get-FileHash -LiteralPath $mainFile).Hash
-    Click $main 1006
-    $confirmation = Wait-Dialog $process.Id '确认合并到主词库' 6 -MessageBox
-    Click $confirmation 6
-    $result = Wait-Dialog $process.Id '合并到主词库' -MessageBox
-    if (-not ([MainMergeWindow]::Content($result)).Contains('新增 0 条') -or
-        (Get-FileHash -LiteralPath $mainFile).Hash -ne $savedMain -or
-        @(Get-ChildItem -LiteralPath (Join-Path $userRoot 'backups') -Filter 'main.*.tsv').Count -ne 1) {
-        throw 'Repeated merge rewrote or duplicated data or created another backup.'
-    }
-    Close-Result $result
     $null = [MainMergeWindow]::PostMessage($main, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
-    if (-not $process.WaitForExit(10000)) { throw 'Settings did not close after merge.' }
-    Write-Output 'PASS: main merge confirmation, default No, cancel, automatic source, backup and idempotency'
+    if (-not $process.WaitForExit(10000)) { throw 'Settings did not close after the migration test.' }
+    Write-Output 'PASS: unified dictionary summary, migration and controls'
 } finally {
     if ($process -and -not $process.HasExited) { $process.Kill(); $process.WaitForExit() }
     $resolved = [IO.Path]::GetFullPath($workspace)

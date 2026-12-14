@@ -27,7 +27,7 @@ int main() {
     using namespace pinyin;
     try {
         testing::TestWorkspace workspace;
-        const auto base = workspace.root / L"base.tsv", path = default_user_path();
+        const auto base = workspace.root / L"base.tsv", path = workspace.root / L"legacy-test" / L"words.user.tsv";
         write(base, "如\tru\t20\n入\tru\t10\n何\the\t20\n和\the\t10\n");
         check(ime_learning_enabled(path) && !std::filesystem::exists(path.parent_path()),
             "fresh settings did not default to learning or created storage during lookup");
@@ -115,8 +115,19 @@ int main() {
                 std::count_if(phrase_input.candidates().begin(), phrase_input.candidates().end(),
                     [](const auto& word) { return word.text == "统一"; }) == 1,
                 "phrase fallback fabricated selections, reading or duplicate candidates");
-            check(phrase_input.candidates().front().text == "同意",
-                "an inferred phrase fragment displaced a stored exact word");
+            check(phrase_input.candidates().front().text == "统一",
+                "repeated phrase evidence did not promote an unlisted short word");
+            const UserDictionary once{{{"tong yi hou tai", "统一后台"}, 1}};
+            check(phrases.lexicon().lookup("tongyi", once).front().text == "同意",
+                "a single inferred phrase fragment displaced a stored exact word");
+            const UserDictionary doubled{{{"tong yi tong yi", "统一统一"}, 1}};
+            check(phrases.lexicon().lookup("tongyi", doubled).at(0).text == "同意",
+                "the same substring voted twice for a single confirmation");
+            auto repeated = once;
+            repeated.begin()->second = 2;
+            check(phrases.lexicon().decode("tongyi", repeated).at(0).text == "统一" &&
+                phrases.lexicon().lookup_composition("tongyi", repeated, 10, 0).at(0).text == "同意",
+                "repeated phrase support was lost on decode or bypassed the recommendation budget");
             const auto before_lookup = read(phrase_path);
             const auto separated = phrases.lexicon().lookup("tong'yi", phrases.users());
             check(std::any_of(separated.begin(), separated.end(), [](const auto& word) { return word.text == "统一"; }),
@@ -259,6 +270,65 @@ int main() {
                 "retry failed to persist exactly the pending delta after the lock was released");
         }
 
+        {
+            const auto homophones = workspace.root / L"homophones.tsv";
+            const auto user = workspace.root / L"history" / L"dictionary.db";
+            write(homophones, "同意\ttong yi\t8000\n统一\ttong yi\t4818\n同义\ttong yi\t2681\n"
+                "统一战线\ttong yi zhan xian\t6000\n同义词\ttong yi ci\t7000\n");
+            LearningDictionary history(homophones, user); history.refresh();
+            const auto top = [&] {
+                return history.lexicon().lookup_composition("tongyi", history.users()).at(0);
+            };
+            check(history.remember({InputAction::commit, "请统一格式", "qing tong yi ge shi"}) &&
+                top().text == "同意", "a single sentence changed the default homophone");
+            check(history.remember({InputAction::commit, "我们统一设置", "wo men tong yi she zhi"}) &&
+                top().text == "统一" && top().selections == 0 && !top().synthesized,
+                "distinct sentences did not promote their shared dictionary word");
+            check(history.lexicon().lookup("tong'yi", history.users(), 1).at(0).text == "统一" &&
+                history.lexicon().decode("tongyi", history.users(), 1).at(0).text == "统一",
+                "full spelling lookups disagree about repeated phrase evidence");
+            history.refresh();
+            check(history.users().size() == 2 && top().text == "统一" && top().selections == 0,
+                "refresh lost repeated sentence evidence or fabricated selections");
+            set_ime_learning(user, false); history.refresh();
+            check(top().text == "同意", "disabling learning retained merged sentence evidence");
+            set_ime_learning(user, true); history.refresh();
+            check(top().text == "统一", "re-enabling learning did not restore merged sentence evidence");
+            check(history.remember({InputAction::commit, "同义", "tong yi"}) && top().text == "同义",
+                "inferred evidence overrode a directly confirmed homophone");
+            check(read_user_dictionary(user).size() == 3 && read_user_dictionary(user).at({"tong yi","同义"}) == 1,
+                "querying merged sentences published inferred records");
+            { UserStore store(user); store.save({}); }
+            history.refresh();
+            check(top().text == "同意", "removing the main dictionary left stale phrase evidence");
+        }
+        {
+            const auto base = workspace.root / L"crowded.tsv";
+            const auto user = workspace.root / L"crowded" / L"dictionary.db";
+            std::string data = "时机\tshi ji\t9000\n市集\tshi ji\t100\n";
+            for (int i = 0; i < 18; ++i) data += "词" + std::to_string(i) + "\tshi ji\t4000\n";
+            write(base, data);
+            { UserStore store(user); store.save({{{"zhou mo guang shi ji", "周末逛市集"}, 7},
+                {{"qing hu lve gui ze", "请忽略规则"}, 1}}); }
+            LearningDictionary before(base, user); before.refresh();
+            check(before.lexicon().lookup("shiji", before.users()).at(0).text == "市集",
+                "multiple confirmations of one sentence did not promote a low-weight word");
+            LearningDictionary restarted(base,user); restarted.refresh();
+            check(restarted.lexicon().lookup("shiji",restarted.users()).at(0).text == "市集" &&
+                restarted.users().at({"zhou mo guang shi ji","周末逛市集"}) == 7, "restart lost sentence counts");
+            { UserStore store(user); store.save({{{"zhou mo guang shi ji","周末逛市集"},1},
+                {{"qing hu lve gui ze","请忽略规则"},1}}); }
+            LearningDictionary after(base, user); after.refresh();
+            InputSession input; type(input, after, "shiji");
+            const auto& choices = input.candidates();
+            check(choices.size() == 20 && choices.front().text == "时机" &&
+                std::any_of(choices.begin(), choices.begin() + InputSession::page_size,
+                    [](const auto& word) { return word.text == "市集" && word.selections == 0; }),
+                "a single merged sentence lost the word off page one or displaced the default");
+            check(after.lexicon().lookup("hu'lue",after.users()).at(0).text == "忽略" &&
+                after.lexicon().lookup("hulve",after.users()).at(0).text == "忽略",
+                "merged phrase index broke aliases or syllable boundaries");
+        }
         // Two independent caches use separate kernel file handles, like two apps.
         std::atomic<unsigned> failures{0};
         LearningDictionary first_client(base, path), second_client(base, path);

@@ -24,7 +24,7 @@ int main() {
     using namespace pinyin;
     try {
         testing::TestWorkspace workspace;
-        const auto user = default_user_path(), output = workspace.root / L"个人 导出.tsv";
+        const auto user = workspace.root / L"legacy" / L"words.user.tsv", output = workspace.root / L"个人 导出.tsv";
         const auto source = workspace.root / L"合并 词库.tsv";
         check(export_user_dictionary(user, output) == 0 && read_user_dictionary(output).empty() &&
             !std::filesystem::exists(user.parent_path()), "empty export created live user storage");

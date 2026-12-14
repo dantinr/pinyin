@@ -25,7 +25,9 @@
 *.idb
 *.ipch
 
-# Personal dictionaries, lock files, temporary writes and backups
+# Local dictionaries, lock files, temporary writes and backups
+dictionary.db*
+dictionary.*.db
 *.user.tsv*
 
 # Editor and Windows temporary files

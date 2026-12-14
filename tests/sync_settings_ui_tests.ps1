@@ -83,7 +83,7 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     $null = [SyncWindow]::PostMessage($main, 0x111, [IntPtr]1025, [IntPtr]::Zero)
     do {
-        $dialog = [SyncWindow]::Find($process.Id, '个人词库云同步')
+        $dialog = [SyncWindow]::Find($process.Id, '词库云同步')
         if ($dialog -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 50 }
     } while ($dialog -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
     if ($dialog -eq [IntPtr]::Zero) { throw 'Sync settings dialog did not open.' }

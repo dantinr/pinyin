@@ -7,7 +7,7 @@
 
 namespace pinyin {
 std::filesystem::path ime_learning_flag(const std::filesystem::path& user_path) {
-    auto flag = user_path; flag += L".ime-learning.disabled"; return flag;
+    auto flag = settings_prefix(user_path); flag += L".ime-learning.disabled"; return flag;
 }
 bool ime_learning_enabled(const std::filesystem::path& user_path) {
     if (user_path.empty()) return false;
@@ -39,10 +39,19 @@ bool learnable(const InputResult& result) {
 }
 }
 LearningDictionary::LearningDictionary(const std::filesystem::path& base_path, std::filesystem::path user_path)
-    : main_(main_dictionary_path(user_path)),
-      supplementary_(user_path.empty() ? std::filesystem::path{} : user_path.parent_path() / L"dictionaries"),
-      user_path_(std::move(user_path)) {
-    bundled_.load(base_path); base_ = bundled_; active_ = base_;
+    : seed_(base_path), user_path_(std::move(user_path)) {
+    if (unified_path(user_path_)) {
+        try {
+            prepare_dictionary(user_path_, seed_);
+            enabled_ = ime_learning_enabled(user_path_);
+            revision_ = dictionary_revision(user_path_);
+            base_ = dictionary_words(user_path_,enabled_);
+        } catch (const std::exception&) {
+            revision_ = 0; available_ = false;
+            base_.load(seed_);
+        }
+    } else base_.load(seed_); // Standalone TSV sessions have no adjacent dictionaries.
+    active_ = base_;
 }
 Lexicon LearningDictionary::merged(const UserDictionary& users) const {
     auto lexicon = base_;
@@ -50,17 +59,45 @@ Lexicon LearningDictionary::merged(const UserDictionary& users) const {
     return lexicon;
 }
 void LearningDictionary::refresh() {
-    const bool main_changed = main_.refresh(), supplementary_changed = supplementary_.refresh();
-    if (main_changed || supplementary_changed) {
-        base_ = supplementary_.merged(main_.merged(bundled_));
-        active_ = merged(users_);
+    const bool enabled = ime_learning_enabled(user_path_);
+    if (!enabled) {
+        if (enabled_) {
+            base_.clear_phrase_history();
+            active_ = base_;
+        }
+        users_.clear(); pending_.clear();
+        usage_revision_ = 0;
+        enabled_ = false;
     }
-    enabled_ = ime_learning_enabled(user_path_);
-    if (!enabled_) {
-        if (!users_.empty()) active_ = base_;
-        users_.clear(); pending_.clear(); available_ = true; return;
-    }
+    std::uint64_t usage = 0;
     try {
+        if (unified_path(user_path_)) {
+            if (!revision_) prepare_dictionary(user_path_,seed_);
+            const auto revision = dictionary_revision(user_path_, &usage);
+            if (revision != revision_ || enabled != enabled_) {
+                base_ = dictionary_words(user_path_,enabled);
+                active_ = merged(users_);
+                revision_ = revision;
+                usage_revision_ = 0;
+            }
+            // remember() already added this delta to the in-memory candidates.
+            // Reload counts only when another process changed them in between.
+            if (enabled && !pending_.empty()) {
+                try {
+                    const auto previous = record_selections(user_path_,pending_);
+                    pending_.clear();
+                    usage = previous + 1;
+                    if (usage_revision_ == previous) usage_revision_ = usage;
+                } catch (const std::exception&) {
+                    available_ = false;
+                }
+            }
+            if (enabled && pending_.empty() && usage && usage_revision_ == usage) {
+                enabled_ = true; available_ = true; return;
+            }
+        }
+        enabled_ = enabled;
+        if (!enabled_) { available_ = true; return; }
         UserDictionary users;
         if (pending_.empty()) users = read_user_dictionary(user_path_);
         else {
@@ -70,7 +107,10 @@ void LearningDictionary::refresh() {
                     count += std::min<std::uint64_t>(word.second, 1000000000 - count);
                 }
             };
-            try {
+            if (unified_path(user_path_)) {
+                users = read_user_dictionary(user_path_);
+                include_pending(users);
+            } else try {
                 UserStore store(user_path_, 100);
                 users = store.load();
                 include_pending(users);
@@ -91,6 +131,7 @@ void LearningDictionary::refresh() {
                 [](const auto& a, const auto& b) { return a.first == b.first; });
         if (!same_words) active_ = merged(users);
         users_ = std::move(users);
+        usage_revision_ = usage;
         available_ = pending_.empty();
     } catch (const std::exception&) {
         available_ = false;
@@ -99,7 +140,7 @@ void LearningDictionary::refresh() {
 bool LearningDictionary::remember(const InputResult& result) noexcept {
     try {
         if (!ime_learning_enabled(user_path_)) { refresh(); return false; }
-        if (!learnable(result)) return false;
+        if (!learnable(result) || (unified_path(user_path_) && !revision_)) return false;
         UserDictionary confirmed;
         Candidate word; word.text = result.text; word.pronunciation = result.pronunciation;
         learn(confirmed, word);

@@ -48,15 +48,15 @@ int wmain(int argc, wchar_t** argv) {
             ime.type("nihao"); ime.key(VK_SPACE);
             check(ime.store->text == L"你好" && total_input_statistics(read_input_statistics(path)).characters == 2,
                 "successful candidate commit was not counted");
-            check(total_vocabulary_growth(read_vocabulary_growth(vocabulary_growth_path(user))) == 1,
-                "first successful learning did not count a new word");
+            check(total_vocabulary_growth(read_vocabulary_growth(vocabulary_growth_path(user))) == 0,
+                "existing seed word inflated unified vocabulary growth");
             ime.type("nihao"); ime.key(VK_ESCAPE);
             ime.type("nihao"); ime.key(VK_RETURN);
             check(total_input_statistics(read_input_statistics(path)).characters == 2, "cancelled or raw input was counted");
             ime.type("nihao"); ime.key(VK_OEM_COMMA);
             const auto punctuation = total_input_statistics(read_input_statistics(path));
             check(punctuation.characters == 4 && punctuation.commits == 2, "punctuation commit was missed or punctuation was counted");
-            check(total_vocabulary_growth(read_vocabulary_growth(vocabulary_growth_path(user))) == 1,
+            check(total_vocabulary_growth(read_vocabulary_growth(vocabulary_growth_path(user))) == 0,
                 "repeated, cancelled or literal input duplicated new words");
             set_ime_learning(user, false);
             ime.type("nihao"); ime.key(VK_SPACE);
@@ -91,7 +91,7 @@ int wmain(int argc, wchar_t** argv) {
             choose(ime, L"荷");
             check(ime.store->text == L"如荷" && total_input_statistics(read_input_statistics(path)).characters == 10,
                 "candidate UI completion missed or duplicated the segmented word");
-            check(total_vocabulary_growth(read_vocabulary_growth(vocabulary_growth_path(user))) == 2,
+            check(total_vocabulary_growth(read_vocabulary_growth(vocabulary_growth_path(user))) == 1,
                 "segmented confirmation did not add exactly one complete new word");
             ime.close(); check(ime.unload_result == S_OK, "candidate statistics leaked references");
         }

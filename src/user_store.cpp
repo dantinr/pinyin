@@ -1,6 +1,6 @@
 #include "pinyin/user_store.hpp"
 #include "pinyin/dictionary_manager.hpp"
-#include "pinyin/main_dictionary.hpp"
+#include "pinyin/unified_dictionary.hpp"
 #include "pinyin/input_statistics.hpp"
 #include "pinyin/vocabulary_growth.hpp"
 
@@ -84,6 +84,7 @@ UserDictionary UserStore::load() const {
 }
 
 UserDictionary read_user_dictionary(const std::filesystem::path& path) {
+    if (unified_path(path)) return dictionary_counts(path);
     UserDictionary users;
     std::istringstream file(read_snapshot(path));
     std::size_t number = 0;
@@ -193,7 +194,7 @@ std::filesystem::path backup_file(const std::filesystem::path& user) {
     static std::atomic<unsigned long> sequence{0};
     for (int attempt = 0; attempt < 16; ++attempt) {
         const auto target = directory / (user.stem().wstring() + L"." + timestamp + L"." +
-            std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++sequence) + L".tsv");
+            std::to_wstring(GetCurrentProcessId()) + L"." + std::to_wstring(++sequence) + user.extension().wstring());
         if (CopyFileW(user.c_str(), target.c_str(), TRUE)) return target;
         if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS)
             throw windows_error("cannot back up personal dictionary; merge was not saved");
@@ -202,19 +203,18 @@ std::filesystem::path backup_file(const std::filesystem::path& user) {
 }
 }
 
+void publish_dictionary_file(const std::filesystem::path& path, const std::string& contents, bool overwrite) {
+    write_atomic(std::filesystem::absolute(path), contents, overwrite);
+}
+
 void UserStore::save(const UserDictionary& users, bool track_growth) const {
     std::uint64_t added = 0;
-    if (track_growth) {
+    if (unified_path(path_)) {
+        added = save_counts(path_, users);
+    } else if (track_growth) {
         try {
             std::set<std::string> texts;
             for (const auto& word : load()) texts.insert(word.first.second);
-            // Moving a learned word into main.tsv does not make its next use
-            // a new vocabulary addition after the personal queue is cleared.
-            const auto main = main_dictionary_path(path_);
-            if (std::filesystem::exists(main)) {
-                const auto stored = read_dictionary_file(main);
-                for (const auto& word : stored.lexicon.entries()) texts.insert(word.text);
-            }
             for (const auto& word : users)
                 if (texts.insert(word.first.second).second) ++added;
         } catch (...) {
@@ -223,7 +223,7 @@ void UserStore::save(const UserDictionary& users, bool track_growth) const {
             track_growth = false;
         }
     }
-    write_atomic(path_, serialize(users), true);
+    if (!unified_path(path_)) write_atomic(path_, serialize(users), true);
     if (track_growth) {
         try { add_vocabulary_growth(vocabulary_growth_path(path_), local_statistics_date(), added); }
         catch (...) {} // A statistics failure must never break personal learning.

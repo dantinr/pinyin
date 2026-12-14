@@ -1,5 +1,6 @@
 #include "pinyin/dictionary_sync.hpp"
 #include "test_workspace.hpp"
+#include "pinyin/unified_dictionary.hpp"
 #include <fstream>
 #include <iostream>
 
@@ -65,6 +66,24 @@ int main() {
             header + "2026-10-15\t你好\tni hao\t1\t\n", header + "\xff"})
             rejects([&] { parse_sync_archive(bytes); }, "corrupt sync archive was accepted");
         rejects([&] { parse_sync_archive(std::string(32 * 1024 * 1024 + 1, 'x')); }, "oversized archive was accepted");
+        {
+            const auto db = workspace.root / L"unified" / L"dictionary.db";
+            const auto seed = workspace.root / L"seed.tsv";
+            const auto old = db.parent_path() / L"words.user.tsv";
+            write(seed,"内置\tnei zhi\t15000\n你好\tni hao\t300\n");
+            save_sync_settings(old,settings);
+            save(old,{{{"ni hao","你好"},4}});
+            prepare_dictionary(db,seed);
+            edit_dictionary(db,{"本地词","ben di ci",9000},false);
+            check(read_sync_settings(db).enabled && !read_sync_settings(old).enabled,
+                "cloud settings did not follow the unified database");
+            Server remote;
+            synchronize_dictionary(db, settings, [&](const auto& method,const auto& cfg,const auto& body,const auto& tag) {
+                return remote.request(method,cfg,body,tag);
+            }, "2026-10-15");
+            check(sync_archive_words(remote.archive)==UserDictionary{{{"ni hao","你好"},4}},
+                "cloud sync exposed unselected or imported words");
+        }
         Server server;
         const SyncTransport transport = [&](const auto& method, const auto& config_value, const auto& body, const auto& condition) {
             return server.request(method, config_value, body, condition);

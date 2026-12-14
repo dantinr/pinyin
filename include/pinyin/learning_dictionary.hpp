@@ -2,7 +2,7 @@
 #include "pinyin/input_session.hpp"
 #include "pinyin/user_store.hpp"
 #include "pinyin/dictionary_manager.hpp"
-#include "pinyin/main_dictionary.hpp"
+#include "pinyin/unified_dictionary.hpp"
 #include "pinyin/user_data.hpp"
 
 namespace pinyin {
@@ -23,9 +23,9 @@ public:
     bool enabled() const noexcept { return enabled_; }
     bool available() const noexcept { return available_; }
 private:
-    Lexicon bundled_, base_, active_;
-    MainDictionary main_;
-    SupplementaryDictionaries supplementary_;
+    Lexicon base_, active_;
+    std::filesystem::path seed_;
+    std::uint64_t revision_ = 0, usage_revision_ = 0;
     UserDictionary users_, pending_;
     std::filesystem::path user_path_;
     bool enabled_ = false;

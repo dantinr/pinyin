@@ -1,7 +1,6 @@
 #include "pinyin/ime_settings.hpp"
 #include "pinyin/dictionary_manager.hpp"
-#include "pinyin/main_dictionary.hpp"
-#include "pinyin/local_dictionary_sync.hpp"
+#include "pinyin/unified_dictionary.hpp"
 #include "pinyin/user_store.hpp"
 #include "pinyin/input_statistics.hpp"
 #include "pinyin/vocabulary_growth.hpp"
@@ -34,7 +33,7 @@ void select_statistics_tab(HWND window) {
     ShowWindow(GetDlgItem(window, IDC_DAILY_STATISTICS), growth ? SW_HIDE : SW_SHOW);
     ShowWindow(GetDlgItem(window, IDC_GROWTH_CHART), growth ? SW_SHOW : SW_HIDE);
     SetDlgItemTextW(window, IDC_STATISTICS_RULE, growth ?
-        L"按字词去重，含合并个人词库；重复使用或增加读音不计入。统计开始前的日期留空。" :
+        L"按字词去重，仅统计词库中新增的字词；重复使用或增加读音不计入。统计开始前的日期留空。" :
         L"仅计确认上屏的汉字；速度按有效输入时间计算，排除 30 秒及以上停顿。");
 }
 std::wstring wide(const std::string& text) {
@@ -107,12 +106,12 @@ INT_PTR CALLBACK sync_dialog(HWND window, UINT message, WPARAM wparam, LPARAM) n
 }
 bool choose_export_file(HWND owner, std::filesystem::path& path) {
     std::array<wchar_t, 32768> filename{};
-    wcscpy_s(filename.data(), filename.size(), L"个人词库.tsv");
+    wcscpy_s(filename.data(), filename.size(), L"词库.tsv");
     OPENFILENAMEW dialog{}; dialog.lStructSize = sizeof(dialog); dialog.hwndOwner = owner;
     dialog.lpstrFile = filename.data(); dialog.nMaxFile = static_cast<DWORD>(filename.size());
-    dialog.lpstrFilter = L"个人词库 (*.tsv)\0*.tsv\0\0";
+    dialog.lpstrFilter = L"词库 (*.tsv)\0*.tsv\0\0";
     dialog.nFilterIndex = 1; dialog.lpstrDefExt = L"tsv";
-    dialog.lpstrTitle = L"导出个人词库";
+    dialog.lpstrTitle = L"导出词库";
     dialog.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT;
     if (!GetSaveFileNameW(&dialog)) {
         if (CommDlgExtendedError()) throw std::runtime_error("cannot open file selection dialog");
@@ -120,40 +119,27 @@ bool choose_export_file(HWND owner, std::filesystem::path& path) {
     }
     path = filename.data(); return true;
 }
-void export_personal(HWND window) {
+void export_file(HWND window) {
     std::filesystem::path target;
     if (!choose_export_file(window, target)) return;
-    const auto count = pinyin::export_user_dictionary(pinyin::default_user_path(), target, true);
-    const auto message = L"已导出 " + std::to_wstring(count) + L" 条个人词库记录。\n\n" + target.wstring();
+    const auto count = pinyin::export_dictionary(pinyin::default_user_path(), target, true);
+    const auto message = L"已导出 " + std::to_wstring(count) + L" 条词库记录。\n\n" + target.wstring();
     MessageBoxW(window, message.c_str(), L"隐私拼音", MB_OK | MB_ICONINFORMATION);
 }
-void merge_dictionary(HWND window) {
-    const auto user = pinyin::default_user_path();
-    const auto count = pinyin::read_user_dictionary(user).size();
-    if (!count) {
-        MessageBoxW(window, L"当前用户词库为空，无需合并。", L"合并到主词库", MB_OK | MB_ICONINFORMATION);
-        return;
-    }
-    std::wostringstream prompt;
-    prompt << L"将当前用户词库的 " << count << L" 条记录合并到主词库。\n\n来源：\n" << user.wstring()
-        << L"\n\n主词库：\n" << pinyin::main_dictionary_path(user).wstring()
-        << L"\n\n按词语和读音去重，已有词条保留排序权重。\n"
-           L"有新增词条时先备份主词库；用户词库及选择次数保留。\n"
-           L"合并后的词条在关闭本地学习时仍可使用。\n\n是否继续？";
-    if (MessageBoxW(window, prompt.str().c_str(), L"确认合并到主词库",
-        MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
-    std::array<wchar_t, 32768> executable{};
-    const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    if (!length || length >= executable.size()) throw std::runtime_error("cannot find installed base dictionary");
-    const auto base = std::filesystem::path(executable.data()).parent_path() / L"data" / L"base.tsv";
-    const auto result = pinyin::merge_user_into_main(base, user);
-    std::wostringstream message;
-    message << L"主词库合并完成：新增 " << result.added << L" 条，已存在 " << result.unchanged
-        << L" 条，共 " << result.total << L" 条记录。\n\n主词库：\n" << result.path.wstring();
-    if (!result.backup.empty()) message << L"\n\n合并前备份：\n" << result.backup.wstring();
-    if (!result.added) message << L"\n\n全部词条已包含，主词库未修改。";
-    message << L"\n\n用户词库已保留。下一轮拼音输入生效，无需重启应用。";
-    MessageBoxW(window, message.str().c_str(), L"合并到主词库", MB_OK | MB_ICONINFORMATION);
+void import_file(HWND window) {
+    std::array<wchar_t,32768> name{};
+    OPENFILENAMEW dialog{}; dialog.lStructSize=sizeof(dialog); dialog.hwndOwner=window;
+    dialog.lpstrFilter=L"词库 (*.tsv)\0*.tsv\0\0";
+    dialog.lpstrFile=name.data(); dialog.nMaxFile=static_cast<DWORD>(name.size());
+    dialog.lpstrTitle=L"导入词库";
+    dialog.Flags=OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return;
+    if (MessageBoxW(window,L"将文件中的词条加入本机词库。同词同音保留较大的权重和选择次数。\n"
+        L"完整备份可能含有已输入的长句。开启云同步时，带选择次数的记录也会同步。是否继续？",
+        L"导入词库",MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+    const auto count = pinyin::import_dictionary(pinyin::default_user_path(),name.data());
+    const auto message = L"已处理 " + std::to_wstring(count) + L" 条记录。";
+    MessageBoxW(window,message.c_str(),L"导入完成",MB_OK | MB_ICONINFORMATION);
 }
 void refresh(HWND window) {
     static std::optional<pinyin::InputStatistics> displayed_input;
@@ -241,34 +227,16 @@ void refresh(HWND window) {
         if (chart_available) displayed_growth = chart_growth;
         displayed_date = date;
     }
-    std::wstring total_summary = L"总词库：暂不可读，请检查词库格式或文件权限。";
     try {
-        const auto total = pinyin::dictionary_totals(bundled_dictionary(), user);
-        total_summary = L"总词库：" + std::to_wstring(total.texts) + L" 个字词 · " +
-            std::to_wstring(total.readings) + L" 条读音（各词库合并去重）";
-    } catch (const std::exception&) {}
-    try {
-        const auto words = pinyin::read_user_dictionary(user);
-        std::set<std::string> texts;
-        std::uint64_t selections = 0;
-        for (const auto& word : words) { texts.insert(word.first.second); selections += word.second; }
-        SetDlgItemTextW(window, IDC_PERSONAL_SUMMARY, (total_summary + L"\n个人词库：" +
-            std::to_wstring(texts.size()) + L" 个字词 · " + std::to_wstring(words.size()) +
-            L" 条读音 · 选择 " + std::to_wstring(selections) + L" 次\n" + growth_summary).c_str());
-    } catch (const std::exception&) {
-        SetDlgItemTextW(window, IDC_PERSONAL_SUMMARY,
-            (total_summary + L"\n个人词库暂不可读，请检查词库格式或文件权限。\n" + growth_summary).c_str());
+        const auto total = pinyin::dictionary_totals(user);
+        const auto summary = L"词库：" + std::to_wstring(total.texts) + L" 个字词 · " +
+            std::to_wstring(total.readings) + L" 条读音 · 已记录选择 " + std::to_wstring(total.selections) +
+            L" 次\n" + growth_summary;
+        SetDlgItemTextW(window, IDC_DICTIONARY_SUMMARY, summary.c_str());
+    } catch (...) {
+        SetDlgItemTextW(window, IDC_DICTIONARY_SUMMARY, L"词库暂不可读，请检查文件格式和访问权限。");
     }
     SetDlgItemTextW(window, IDC_STATISTICS_STATUS, status.c_str());
-    try {
-        const auto enabled = pinyin::local_sync_enabled(user);
-        CheckDlgButton(window, IDC_LOCAL_SYNC_ENABLED, enabled ? BST_CHECKED : BST_UNCHECKED);
-        const auto local = pinyin::read_local_sync_status(user);
-        const auto summary = !enabled ? L"本地定时同步未开启；手动合并仍保留个人词库。" :
-            local.message.empty() ? L"本地定时同步已开启，启动后约 10 分钟执行首次同步。" :
-            (local.success.empty() ? std::wstring{} : wide(local.success) + L" · ") + wide(local.message);
-        SetDlgItemTextW(window, IDC_LOCAL_SYNC_STATUS, summary.c_str());
-    } catch (...) { SetDlgItemTextW(window, IDC_LOCAL_SYNC_STATUS, L"本地同步状态暂不可读，请检查权限或文件格式。"); }
 }
 void initialize_statistics(HWND window) {
     const auto list = GetDlgItem(window, IDC_DAILY_STATISTICS);
@@ -397,8 +365,7 @@ INT_PTR CALLBACK dialog(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
         switch (message) {
         case WM_INITDIALOG:
             SetDlgItemTextW(window, IDC_VERSION, (L"版本：" + wide(PRIVATE_PINYIN_VERSION)).c_str());
-            if (pinyin::local_sync_enabled(pinyin::default_user_path()))
-                pinyin::launch_local_sync_worker(pinyin::default_user_path(), true);
+            pinyin::prepare_dictionary(pinyin::default_user_path(),bundled_dictionary());
             initialize_statistics(window); refresh(window); return TRUE;
         case WM_ACTIVATE: if (LOWORD(wparam) != WA_INACTIVE) refresh(window); return FALSE;
         case WM_TIMER: if (wparam == 1) refresh(window); return TRUE;
@@ -417,16 +384,6 @@ INT_PTR CALLBACK dialog(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
             return FALSE;
         case WM_COMMAND:
             switch (LOWORD(wparam)) {
-            case IDC_LOCAL_SYNC_ENABLED: {
-                if (HIWORD(wparam) != BN_CLICKED) return FALSE;
-                const auto user = pinyin::default_user_path();
-                const auto previous = pinyin::local_sync_enabled(user);
-                const bool enabled = IsDlgButtonChecked(window, IDC_LOCAL_SYNC_ENABLED) == BST_CHECKED;
-                pinyin::set_local_sync_enabled(user, enabled);
-                try { pinyin::launch_local_sync_worker(user, enabled); }
-                catch (...) { pinyin::set_local_sync_enabled(user, previous); throw; }
-                refresh(window); return TRUE;
-            }
             case IDC_REFRESH_STATISTICS: refresh(window); return TRUE;
             case IDC_SYNC_OPEN:
                 DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_SYNC_SETTINGS), window, sync_dialog, 0); return TRUE;
@@ -435,12 +392,12 @@ INT_PTR CALLBACK dialog(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
             case IDC_OPEN_DIRECTORY:
                 if (FAILED(pinyin::open_user_directory(window))) throw std::runtime_error("cannot open dictionary directory");
                 return TRUE;
-            case IDC_EXPORT_PERSONAL:
+            case IDC_EXPORT_DICTIONARY:
                 if (HIWORD(wparam) != BN_CLICKED) return FALSE;
-                export_personal(window); return TRUE;
-            case IDC_MERGE_DICTIONARY:
+                export_file(window); return TRUE;
+            case IDC_IMPORT_DICTIONARY:
                 if (HIWORD(wparam) != BN_CLICKED) return FALSE;
-                merge_dictionary(window); refresh(window); return TRUE;
+                import_file(window); refresh(window); return TRUE;
             case IDOK: case IDCANCEL: EndDialog(window, 0); return TRUE;
             }
             break;

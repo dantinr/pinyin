@@ -7,8 +7,9 @@ if(NOT WIN32)
   message(FATAL_ERROR "This prototype currently targets Windows.")
 endif()
 
-add_library(pinyin_core src/lexicon.cpp src/sentence_decoder.cpp src/user_store.cpp src/input_session.cpp src/learning_dictionary.cpp src/user_data.cpp src/punctuation.cpp src/ime_settings.cpp src/english_input.cpp src/dictionary_manager.cpp src/input_statistics.cpp src/vocabulary_growth.cpp)
+add_library(pinyin_core src/unified_dictionary.cpp src/lexicon.cpp src/sentence_decoder.cpp src/user_store.cpp src/input_session.cpp src/learning_dictionary.cpp src/user_data.cpp src/punctuation.cpp src/ime_settings.cpp src/english_input.cpp src/dictionary_manager.cpp src/input_statistics.cpp src/vocabulary_growth.cpp)
 target_include_directories(pinyin_core PUBLIC include)
+target_link_libraries(pinyin_core PRIVATE winsqlite3 advapi32)
 target_compile_features(pinyin_core PUBLIC cxx_std_17)
 if(MSVC)
   target_compile_options(pinyin_core PUBLIC /utf-8 PRIVATE /W4 /permissive-)
@@ -18,7 +19,7 @@ endif()
 
 add_executable(private_pinyin src/main.cpp src/dictionary_cli.cpp)
 target_link_libraries(private_pinyin PRIVATE pinyin_core)
-add_library(pinyin_sync src/dictionary_sync.cpp src/sync_http.cpp src/sync_settings.cpp src/local_dictionary_sync.cpp)
+add_library(pinyin_sync src/dictionary_sync.cpp src/sync_http.cpp src/sync_settings.cpp)
 target_compile_definitions(pinyin_sync PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
 target_link_libraries(pinyin_sync PUBLIC pinyin_core PRIVATE winhttp crypt32 advapi32)
 if(MSVC)
@@ -105,9 +106,6 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(local_dictionary_sync_tests tests/local_dictionary_sync_tests.cpp)
-  target_link_libraries(local_dictionary_sync_tests PRIVATE pinyin_sync)
-  add_test(NAME local_dictionary_sync COMMAND local_dictionary_sync_tests)
   add_executable(dictionary_sync_tests tests/dictionary_sync_tests.cpp)
   target_link_libraries(dictionary_sync_tests PRIVATE pinyin_sync)
   add_test(NAME dictionary_sync COMMAND dictionary_sync_tests)
@@ -116,9 +114,6 @@ if(BUILD_TESTING)
     target_link_libraries(sync_http_tests PRIVATE pinyin_sync)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
-      add_test(NAME local_sync_worker COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/local_sync_worker_tests.py" "$<TARGET_FILE:private_pinyin_sync>")
-      set_tests_properties(local_sync_worker PROPERTIES TIMEOUT 60)
       add_test(NAME dictionary_sync_http COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/sync_integration_tests.py"
         "$<TARGET_FILE:sync_http_tests>" "$<TARGET_FILE:private_pinyin_sync>"
@@ -262,12 +257,12 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/sync_settings_ui_tests.ps1"
         -Executable "$<TARGET_FILE:private_pinyin_settings>" -Screenshot "${CMAKE_CURRENT_BINARY_DIR}/sync-settings-preview.png")
       set_tests_properties(sync_settings_ui PROPERTIES TIMEOUT 45)
-      add_test(NAME main_merge_ui COMMAND "${PWSH_EXECUTABLE}" -NoProfile -File
+      add_test(NAME unified_dictionary_ui COMMAND "${PWSH_EXECUTABLE}" -NoProfile -File
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/main_merge_ui_tests.ps1"
         -Executable "$<TARGET_FILE:private_pinyin_settings>" -Screenshot "${CMAKE_CURRENT_BINARY_DIR}/main-merge-preview.png")
-      set_tests_properties(main_merge_ui PROPERTIES TIMEOUT 60)
+      set_tests_properties(unified_dictionary_ui PROPERTIES TIMEOUT 60)
     endif()
-    add_test(NAME personal_cli COMMAND "${PWSH_EXECUTABLE}" -NoProfile -File
+    add_test(NAME unified_cli COMMAND "${PWSH_EXECUTABLE}" -NoProfile -File
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/personal_cli_tests.ps1" -Executable "$<TARGET_FILE:private_pinyin>")
     add_test(NAME dictionary_cli COMMAND "${PWSH_EXECUTABLE}" -NoProfile -File
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/dictionary_cli_tests.ps1" -Executable "$<TARGET_FILE:private_pinyin>")

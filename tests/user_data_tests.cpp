@@ -24,7 +24,7 @@ int main() {
     try {
         testing::TestWorkspace workspace;
         const auto user = default_user_path();
-        check(user == workspace.root / L"profile" / L"PrivatePinyin" / L"words.user.tsv",
+        check(user == workspace.root / L"profile" / L"PrivatePinyin" / L"dictionary.db",
             "default store still uses virtualized AppData");
         check(!std::filesystem::exists(user.parent_path()), "fresh lookup created user storage");
         const auto appdata = workspace.root / L"appdata";

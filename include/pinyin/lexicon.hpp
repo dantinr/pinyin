@@ -19,6 +19,7 @@ struct Entry {
 
 struct Candidate : Entry {
     std::uint64_t selections = 0;
+    std::uint64_t phrase_support = 0; // Evidence from longer phrases, never a selection.
     double score = 0;
     // End offset in the normalized query; set by composition lookup and decode.
     std::size_t input_end = 0;
@@ -42,6 +43,9 @@ public:
     void load(const std::filesystem::path& path, bool allow_empty = false);
     void load(std::istream& input, bool allow_empty = false);
     void add(Entry entry);
+    // Call after appending the user's main dictionary, before adding auxiliary words.
+    void index_merged_phrases(std::size_t first);
+    void clear_phrase_history() noexcept { merged_phrases_.clear(); }
     std::vector<Candidate> lookup(const std::string& input,
                                   const UserDictionary& users = {},
                                   std::size_t limit = 10) const;
@@ -73,6 +77,7 @@ private:
     std::vector<Entry> entries_;
     std::map<UserKey, std::size_t> entry_index_;
     std::map<std::string, std::set<std::string>> word_readings_;
+    std::map<std::string, std::vector<std::size_t>> merged_phrases_;
     std::vector<Candidate> decode_normalized(const std::string& query,
                                             const UserDictionary& users, std::size_t limit,
                                             bool conservative = false) const;

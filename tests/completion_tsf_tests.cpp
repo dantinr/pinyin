@@ -59,7 +59,7 @@ int wmain(int argc, wchar_t* argv[]) {
         TestWorkspace workspace; const auto path = default_user_path();
         {
             Harness ime(argv[1]); ime.type("niha");
-            check(ime.store->text == L"niha" && ime.compositions() == 1 && !std::filesystem::exists(path),
+            check(ime.store->text == L"niha" && ime.compositions() == 1 && pinyin::read_user_dictionary(path).empty(),
                 "unconfirmed completion changed text or saved personal data");
             { auto ui = candidates(ime); check(item(ui.Get(), 0) == L"你好", "completed word missing from real TSF candidate UI"); }
             ime.key(VK_SPACE);

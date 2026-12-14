@@ -76,7 +76,7 @@ int wmain(int argc, wchar_t* argv[]) {
                 "punctuation menu did not persist");
             check(!ime.key(VK_OEM_COMMA), "disabled punctuation intercepted idle English comma");
             ime.type("nh"); ime.key(VK_OEM_COMMA);
-            check(ime.store->text == L"你好," && ime.compositions() == 0 && !std::filesystem::exists(path),
+            check(ime.store->text == L"你好," && ime.compositions() == 0 && pinyin::read_user_dictionary(path).empty(),
                 "English punctuation lost candidate confirmation or learned while off");
             // Keep a stale TSF client reference across deactivation. It must no
             // longer access the service or launch commands.
