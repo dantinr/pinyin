@@ -1,6 +1,7 @@
 #include "tsf_text_store.hpp"
 #include "test_workspace.hpp"
 #include "pinyin/learning_dictionary.hpp"
+#include <imm.h>
 #include <iostream>
 
 namespace {
@@ -45,6 +46,10 @@ void layout(Harness& ime) {
 }
 }
 int wmain(int argc, wchar_t* argv[]) {
+    // Harness activates TSF explicitly. Disable the legacy IMM bridge on this
+    // test thread before creating any windows, so it cannot keep the same
+    // service alive after the harness closes its TSF context.
+    const auto isolated_from_imm = ImmDisableIME(GetCurrentThreadId());
     // Compare host and popup rectangles in the same physical screen coordinates.
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -52,6 +57,7 @@ int wmain(int argc, wchar_t* argv[]) {
     const auto check = [&](bool value, const char* message) { ++checks; if (!value) throw std::runtime_error(message); };
     try {
         check(argc == 2 && SUCCEEDED(initialized), "test setup failed");
+        check(isolated_from_imm != FALSE, "could not isolate the layout test thread from IMM");
         TestWorkspace workspace;
         pinyin::set_ime_learning(pinyin::default_user_path(), false);
         for (const auto mode : {"clipped", "no-layout", "empty", "selection-only", "client-fallback", "native-caret"}) {
@@ -107,7 +113,14 @@ int wmain(int argc, wchar_t* argv[]) {
             check(bounds.left == origin.x && bounds.top == origin.y + 28 + 3, "layout recovery retained the fallback position");
             check(ime.key(VK_SPACE) && ime.store->text == L"你好" && ime.compositions() == 0 && popups().count == 0,
                 "candidate commit failed or left a fallback popup");
-            element.Reset(); DestroyWindow(owner.handle); owner.handle = nullptr; Harness::pump();
+            element.Reset();
+            // The clipped case verifies that TSF teardown alone makes the DLL
+            // unloadable while the editor window still exists.
+            if (scenario != "clipped") {
+                DestroyWindow(owner.handle);
+                owner.handle = nullptr;
+                Harness::pump();
+            }
             ime.close(); check(ime.unload_result == S_OK, "layout fallback leaked DLL references");
         }
         {
