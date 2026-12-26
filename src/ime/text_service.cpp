@@ -14,6 +14,7 @@
 
 namespace pinyin::ime {
 namespace {
+constexpr LPARAM previous_key_down = 1L << 30;
 bool is_shift(WPARAM key) noexcept {
     return key == VK_SHIFT || key == VK_LSHIFT || key == VK_RSHIFT;
 }
@@ -264,7 +265,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
             if (!is_shift(key) || shortcut_modifier_down()) service.shift_alone_ = false;
-            else if (!(flags & (1L << 30))) service.shift_alone_ = true;
+            else if (!(flags & previous_key_down)) service.shift_alone_ = true;
             break;
         case WM_KEYUP:
         case WM_SYSKEYUP:
@@ -916,12 +917,18 @@ public:
         if (!eaten) return E_POINTER; *eaten = FALSE;
         return protect([&] { if (!is_shift(key)) shift_alone_ = false; *eaten = wants_key(context, key); return S_OK; });
     }
-    HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM key, LPARAM, BOOL* eaten) override {
+    HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext* context, WPARAM key, LPARAM flags, BOOL* eaten) override {
         if (!eaten) return E_POINTER; *eaten = FALSE;
         return protect([&] {
+            const bool shift = is_shift(key);
+            // A host can deliver a chord without a preceding OnTestKeyDown.
+            if (!shift) shift_alone_ = false;
             if (!wants_key(context, key)) return S_OK;
-            if (is_shift(key)) { shift_alone_ = true; *eaten = TRUE; return S_OK; }
-            shift_alone_ = false;
+            if (shift) {
+                if (!(flags & previous_key_down)) shift_alone_ = true;
+                *eaten = TRUE;
+                return S_OK;
+            }
             if (automatic_english_ && same_object(context, observed_.Get()) && ends_english(key)) {
                 set_english(false); punctuation_.reset(); return S_OK;
             }

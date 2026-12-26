@@ -62,6 +62,44 @@ int wmain(int argc, wchar_t* argv[]) {
     try {
         check(argc == 2 && SUCCEEDED(initialized), "test setup failed");
         {
+            TestWorkspace workspace;
+            Harness ime(argv[1]);
+            auto bar = button(ime);
+            check(ime.key(VK_LSHIFT) && ime.key_up(VK_LSHIFT) && label(bar.Get()) == L"英",
+                "solo Shift did not enable manual English");
+            type_app(ime, "sdlfksdf");
+
+            check(ime.key(VK_LSHIFT), "missed Shift down before the opening parenthesis");
+            // A host can deliver the real key event without a preceding probe.
+            BOOL eaten = TRUE;
+            Harness::require(ime.keys->OnKeyDown(ime.context.Get(), '9', 0, &eaten), "handle Shift+9 without a probe");
+            check(!eaten, "manual English swallowed Shift+9");
+            ime.store->insert_external(L"(");
+            check(!ime.key_up(VK_LSHIFT) && label(bar.Get()) == L"英",
+                "typing an opening parenthesis switched manual English to Chinese");
+            type_app(ime, "asdf");
+            check(ime.store->text == L"sdlfksdf(asdf" && ime.compositions() == 0,
+                "letters after an opening parenthesis did not pass through in manual English");
+
+            check(ime.key(VK_RSHIFT), "missed Shift down before the closing parenthesis");
+            check(!ime.modified_key('0', {VK_SHIFT}), "manual English swallowed Shift+0");
+            ime.store->insert_external(L")");
+            constexpr LPARAM previous_key_down = 1L << 30;
+            Harness::require(ime.keys->OnKeyDown(ime.context.Get(), VK_RSHIFT, previous_key_down, &eaten),
+                "handle repeated Shift after the chord");
+            check(!ime.key_up(VK_RSHIFT) && label(bar.Get()) == L"英",
+                "a repeated Shift press re-armed the switch after a closing parenthesis");
+
+            check(ime.key(VK_RSHIFT) && ime.key_up(VK_RSHIFT) && label(bar.Get()) == L"中",
+                "solo Shift did not restore Chinese after a chord");
+            ime.type("nihao");
+            check(ime.key(VK_SPACE) && ime.store->text == L"sdlfksdf(asdf)你好" && ime.compositions() == 0,
+                "pinyin did not commit after explicitly switching back to Chinese");
+            bar.Reset();
+            ime.close();
+            check(ime.unload_result == S_OK, "manual English test leaked DLL references");
+        }
+        {
             TestWorkspace priority_workspace; const auto path = default_user_path();
             for (const auto chinese_punctuation : {true, false}) {
                 set_chinese_punctuation(path, chinese_punctuation);
