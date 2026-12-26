@@ -118,7 +118,7 @@ void CandidateWindow::show(const InputSession& input, const RECT& caret, HWND ow
     }
     if (!window_) {
         window_ = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
-            window_class, L"隐私拼音候选", WS_POPUP | WS_BORDER, 0, 0, 1, 1, owner, nullptr, module, this);
+            window_class, PINYIN_DISPLAY_NAME L"候选", WS_POPUP | WS_BORDER, 0, 0, 1, 1, owner, nullptr, module, this);
         if (!window_) throw std::runtime_error("candidate window creation failed");
     }
     SetWindowLongPtrW(window_, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(owner));
@@ -238,7 +238,7 @@ HRESULT CandidateElement::QueryInterface(REFIID iid, void** result) {
 }
 HRESULT CandidateElement::GetDescription(BSTR* result) {
     if (!result) return E_POINTER;
-    *result = SysAllocString(L"隐私拼音候选"); return *result ? S_OK : E_OUTOFMEMORY;
+    *result = SysAllocString(PINYIN_DISPLAY_NAME L"候选"); return *result ? S_OK : E_OUTOFMEMORY;
 }
 HRESULT CandidateElement::GetGUID(GUID* result) { if (!result) return E_POINTER; *result = candidate_id; return S_OK; }
 HRESULT CandidateElement::Show(BOOL show) {

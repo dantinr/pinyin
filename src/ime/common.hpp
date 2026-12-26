@@ -1,4 +1,5 @@
 #pragma once
+#include "../product_name.h"
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -17,7 +18,7 @@ inline constexpr GUID profile_id{0xf277d354,0x3ec1,0x461e,{0x86,0xad,0xbb,0x56,0
 inline constexpr GUID attribute_id{0x6328716d,0x9554,0x4943,{0xbf,0x34,0x8e,0x17,0xc0,0x7e,0x4e,0x35}};
 inline constexpr GUID candidate_id{0x2b1afa08,0x867d,0x4662,{0x93,0x6c,0x6b,0xbe,0x01,0xa8,0x48,0x79}};
 inline constexpr LANGID language_id = 0x0804;
-inline constexpr wchar_t description[] = L"隐私拼音（开发版）";
+inline constexpr wchar_t description[] = PINYIN_DISPLAY_NAME;
 extern HINSTANCE module;
 extern std::atomic<long> objects;
 extern std::atomic<long> server_locks;

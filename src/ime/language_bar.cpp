@@ -66,7 +66,7 @@ HRESULT LanguageBar::GetInfo(TF_LANGBARITEMINFO* info) {
     info->clsidService = service_id; info->guidItem = GUID_LBI_INPUTMODE;
     info->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_BTN_MENU |
         TF_LBI_STYLE_HIDDENSTATUSCONTROL | TF_LBI_STYLE_TEXTCOLORICON;
-    wcscpy_s(info->szDescription, L"隐私拼音 · 中英文与设置"); return S_OK;
+    wcscpy_s(info->szDescription, PINYIN_DISPLAY_NAME L" · 中英文与设置"); return S_OK;
 }
 HRESULT LanguageBar::GetStatus(DWORD* status) {
     if (!status) return E_POINTER; *status = status_; return S_OK;
@@ -80,7 +80,8 @@ HRESULT LanguageBar::GetTooltipString(BSTR* text) {
     if (!text) return E_POINTER; *text = nullptr;
     return protect([&] {
         const auto state = state_ ? state_() : BarState{};
-        std::wstring value = state.chinese ? L"隐私拼音 · 中文" : L"隐私拼音 · 英文";
+        std::wstring value = description;
+        value += state.chinese ? L" · 中文" : L" · 英文";
         if (state.automatic_english) value += L"（自动识别，Shift 返回中文）";
         value += state.settings.learning ? L" · 本地学习" : L" · 无痕";
         value += L"\n点击或按 Shift 切换；右键打开设置";

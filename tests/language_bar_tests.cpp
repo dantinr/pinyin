@@ -31,6 +31,15 @@ int main() {
         ComPtr<LanguageBar> bar; bar.Attach(new LanguageBar([&] { return state; }, [&](BarCommand command) {
             ++commands; if (command == BarCommand::mode) state.chinese = !state.chinese; return S_OK;
         }));
+        check(std::wstring(description) == L"拼音隐私输入法", "unexpected Windows input profile name");
+        TF_LANGBARITEMINFO info{};
+        check(SUCCEEDED(bar->GetInfo(&info)) && std::wstring(info.szDescription).find(description) == 0,
+            "language bar label differs from Windows input profile");
+        BSTR tooltip = nullptr;
+        const auto hr = bar->GetTooltipString(&tooltip);
+        const bool named = SUCCEEDED(hr) && tooltip && std::wstring(tooltip).find(description) == 0;
+        SysFreeString(tooltip);
+        check(named, "language bar tooltip differs from Windows input profile");
         ComPtr<Sink> sink; sink.Attach(new Sink); DWORD cookie = TF_INVALID_COOKIE, rejected = 0;
         check(bar->AdviseSink(IID_ITfLangBarItemSink, sink.Get(), &cookie) == S_OK && cookie != TF_INVALID_COOKIE,
             "language bar sink could not subscribe");

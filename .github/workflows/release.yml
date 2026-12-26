@@ -46,6 +46,6 @@ jobs:
           $zip = Get-ChildItem -LiteralPath out/releases -Filter *.zip
           if (@($zip).Count -ne 1) { throw 'Expected exactly one release package.' }
           gh release create $env:GITHUB_REF_NAME $zip.FullName ($zip.FullName + '.sha256') `
-            --verify-tag --draft --prerelease --title "Private Pinyin $env:GITHUB_REF_NAME (Windows x64)" `
+            --verify-tag --draft --prerelease --title "拼音隐私输入法 $env:GITHUB_REF_NAME (Windows x64)" `
             --notes-file packaging/RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { throw 'Could not create the release draft.' }

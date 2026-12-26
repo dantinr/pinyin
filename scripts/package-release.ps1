@@ -116,6 +116,7 @@ try {
         'data/base.tsv' = (Join-Path $repo 'data/base.tsv')
         'data/README.md' = (Join-Path $repo 'data/README.md')
         'docs/agent-dictionaries.md' = (Join-Path $repo 'docs/agent-dictionaries.md')
+        'docs/input-guide.md' = (Join-Path $repo 'docs/input-guide.md')
         'docs/personal-dictionaries.md' = (Join-Path $repo 'docs/personal-dictionaries.md')
         'docs/local-dictionary-sync.md' = (Join-Path $repo 'docs/local-dictionary-sync.md')
         'docs/user-data.md' = (Join-Path $repo 'docs/user-data.md')

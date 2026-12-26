@@ -8,6 +8,7 @@
 #include "settings_growth_chart.hpp"
 #include "settings_actions.hpp"
 #include "settings_resource.h"
+#include "product_name.h"
 #include "ime/candidate_palette.hpp"
 #include <commdlg.h>
 #include <commctrl.h>
@@ -100,8 +101,8 @@ INT_PTR CALLBACK sync_dialog(HWND window, UINT message, WPARAM wparam, LPARAM) n
             break;
         }
     } catch (const std::exception& error) {
-        MessageBoxW(window, (L"同步设置未完成。\n\n" + wide(error.what())).c_str(), L"隐私拼音", MB_OK | MB_ICONERROR);
-    } catch (...) { MessageBoxW(window, L"同步设置未完成。", L"隐私拼音", MB_OK | MB_ICONERROR); }
+        MessageBoxW(window, (L"同步设置未完成。\n\n" + wide(error.what())).c_str(), PINYIN_DISPLAY_NAME, MB_OK | MB_ICONERROR);
+    } catch (...) { MessageBoxW(window, L"同步设置未完成。", PINYIN_DISPLAY_NAME, MB_OK | MB_ICONERROR); }
     return FALSE;
 }
 bool choose_export_file(HWND owner, std::filesystem::path& path) {
@@ -124,7 +125,7 @@ void export_file(HWND window) {
     if (!choose_export_file(window, target)) return;
     const auto count = pinyin::export_dictionary(pinyin::default_user_path(), target, true);
     const auto message = L"已导出 " + std::to_wstring(count) + L" 条词库记录。\n\n" + target.wstring();
-    MessageBoxW(window, message.c_str(), L"隐私拼音", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(window, message.c_str(), PINYIN_DISPLAY_NAME, MB_OK | MB_ICONINFORMATION);
 }
 void import_file(HWND window) {
     std::array<wchar_t,32768> name{};
@@ -356,7 +357,7 @@ INT_PTR CALLBACK personalization_dialog(HWND window, UINT message, WPARAM wparam
     } catch (...) {
         try { CheckDlgButton(window, IDC_ROTATE_ICONS, pinyin::read_ime_settings(pinyin::default_user_path()).rotate_icons ? BST_CHECKED : BST_UNCHECKED); }
         catch (...) {}
-        MessageBoxW(window, L"无法保存个性化设置或打开图标目录，请检查文件访问权限。", L"隐私拼音", MB_OK | MB_ICONERROR);
+        MessageBoxW(window, L"无法保存个性化设置或打开图标目录，请检查文件访问权限。", PINYIN_DISPLAY_NAME, MB_OK | MB_ICONERROR);
     }
     return FALSE;
 }
@@ -404,10 +405,10 @@ INT_PTR CALLBACK dialog(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
         }
     } catch (const std::exception& error) {
         const auto error_message = L"操作未完成，请检查词库格式或文件访问权限。\n\n" + wide(error.what());
-        MessageBoxW(window, error_message.c_str(), L"隐私拼音", MB_OK | MB_ICONERROR);
+        MessageBoxW(window, error_message.c_str(), PINYIN_DISPLAY_NAME, MB_OK | MB_ICONERROR);
         try { refresh(window); } catch (...) {}
     } catch (...) {
-        MessageBoxW(window, L"操作未完成。", L"隐私拼音", MB_OK | MB_ICONERROR);
+        MessageBoxW(window, L"操作未完成。", PINYIN_DISPLAY_NAME, MB_OK | MB_ICONERROR);
     }
     return FALSE;
 }

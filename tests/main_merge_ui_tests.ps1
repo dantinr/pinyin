@@ -70,7 +70,7 @@ try {
     $start.EnvironmentVariables['LOCALAPPDATA'] = Join-Path $workspace 'appdata'
     $process = [Diagnostics.Process]::Start($start)
     $null = $process.WaitForInputIdle(10000)
-    $main = Wait-Dialog $process.Id '隐私拼音 · 设置'
+    $main = Wait-Dialog $process.Id '拼音隐私输入法 · 设置'
     $content = [MainMergeWindow]::Content($main)
     if ($content -match '个人词库|合并词库|定时同步|清空个人' -or $content -notmatch '导出词库' -or
         $content -notmatch '导入词库' -or $content -notmatch '已记录选择 9 次') {

@@ -22,7 +22,7 @@ public:
     ULONG STDMETHODCALLTYPE Release() override { auto count = --refs_; if (!count) delete this; return count; }
     HRESULT STDMETHODCALLTYPE GetGUID(GUID* result) override { if (!result) return E_POINTER; *result = attribute_id; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetDescription(BSTR* result) override {
-        if (!result) return E_POINTER; *result = SysAllocString(L"隐私拼音组合文本"); return *result ? S_OK : E_OUTOFMEMORY;
+        if (!result) return E_POINTER; *result = SysAllocString(PINYIN_DISPLAY_NAME L"组合文本"); return *result ? S_OK : E_OUTOFMEMORY;
     }
     HRESULT STDMETHODCALLTYPE GetAttributeInfo(TF_DISPLAYATTRIBUTE* result) override {
         if (!result) return E_POINTER; *result = value_; return S_OK;

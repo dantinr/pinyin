@@ -122,7 +122,7 @@ class SyncHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Private Pinyin dictionary sync server")
+    parser = argparse.ArgumentParser(description="拼音隐私输入法词库同步服务")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--directory", type=Path, default=Path("sync-data"))

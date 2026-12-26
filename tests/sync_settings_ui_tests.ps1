@@ -47,7 +47,7 @@ try {
     $null = $process.WaitForInputIdle(10000)
     $deadline = [DateTime]::UtcNow.AddSeconds(10)
     do {
-        $main = [SyncWindow]::Find($process.Id, '隐私拼音 · 设置')
+        $main = [SyncWindow]::Find($process.Id, '拼音隐私输入法 · 设置')
         if ($main -eq [IntPtr]::Zero) { Start-Sleep -Milliseconds 50 }
     } while ($main -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
     if ($main -eq [IntPtr]::Zero) { throw 'Settings window was not created.' }

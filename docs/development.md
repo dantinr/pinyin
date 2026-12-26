@@ -1,6 +1,6 @@
 # 开发、测试与实现说明
 
-本文的命令均在仓库根目录运行。项目展示名称为 PenBlade · 笔锋输入法；源码、构建产物、系统注册名称和数据目录沿用 Private Pinyin。普通用户安装请先看 [README 快速开始](../README.md#快速开始)。
+本文的命令均在仓库根目录运行。“拼音隐私输入法”是 Windows 输入法列表、语言栏和设置中的名称。沿用原有 TSF 标识、程序文件名和数据目录以兼容旧版。普通用户安装请先看 [README 快速开始](../README.md#快速开始)。
 
 ## 构建与测试
 
@@ -43,7 +43,7 @@ MSVC 构建包含独立的运行库兼容性测试宿主。它静态链接自身
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\register-ime.ps1 -DllPath .\build\Release\private_pinyin_ime.dll
 ```
 
-它注册简体中文 `0x0804` 的“隐私拼音（开发版）”。通过 Windows 输入法选择器切换到它，再在新打开的记事本或浏览器文本框中验证 `nihao → 空格 → 你好`。注册不修改默认输入法，不替换其他输入法。注册后 DLL 与同目录 `data\base.tsv` 必须保留在原位置。
+它为简体中文 `0x0804` 注册“拼音隐私输入法”。在新打开的记事本或浏览器文本框中按 Win + 空格选择它，再验证 `nihao → 空格 → 你好`。注册不修改默认输入法，不替换其他输入法。注册后 DLL 与同目录 `data\base.tsv` 必须保留在原位置。
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\unregister-ime.ps1 -DllPath .\build\Release\private_pinyin_ime.dll

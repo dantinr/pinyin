@@ -1,4 +1,5 @@
 #include "tsf_text_store.hpp"
+#include "product_name.h"
 #include <memory>
 
 using namespace pinyin::testing;
@@ -10,7 +11,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
         if (message == WM_SETFOCUS && demo) PostMessageW(window, WM_APP, 0, 0);
         if (message == WM_APP && demo) {
             demo->activate();
-            SetWindowTextW(window, L"Private Pinyin — TSF 开发测试");
+            SetWindowTextW(window, PINYIN_DISPLAY_NAME L" · 输入测试");
             return 0;
         }
         if (message == WM_CHAR && demo) {
@@ -32,7 +33,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM w, LPARAM l) {
         if (message == WM_DESTROY) { PostQuitMessage(0); return 0; }
     } catch (const std::exception& error) {
         const auto detail = wide(error.what()); SetWindowTextW(window, detail.c_str()); return 0;
-    } catch (...) { SetWindowTextW(window, L"Private Pinyin — 测试宿主错误"); return 0; }
+    } catch (...) { SetWindowTextW(window, PINYIN_DISPLAY_NAME L" · 测试宿主错误"); return 0; }
     return DefWindowProcW(window, message, w, l);
 }
 }
@@ -48,7 +49,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         RegisterClassW(&cls);
         font = CreateFontW(-20, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
             OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
-        HWND window = CreateWindowW(cls.lpszClassName, L"Private Pinyin — TSF 开发测试", WS_OVERLAPPEDWINDOW,
+        HWND window = CreateWindowW(cls.lpszClassName, PINYIN_DISPLAY_NAME L" · 输入测试", WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT, CW_USEDEFAULT, 820, 460, nullptr, nullptr, instance, nullptr);
         if (!window) throw std::runtime_error("cannot create test window");
         demo->store->window = window;

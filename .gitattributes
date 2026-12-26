@@ -1,3 +1,5 @@
 # Keep the maintained dictionary encoding/size stable across Windows checkouts.
 data/*.tsv text eol=lf
 data/themes/*.tsv text eol=lf
+# The Windows command interpreter expects CRLF even in a checkout using LF.
+packaging/*.cmd text eol=crlf
