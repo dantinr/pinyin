@@ -89,9 +89,17 @@ int wmain(int argc, wchar_t* argv[]) {
             check(popups().count == 0, "fallback ignored application UI suppression");
             Harness::require(element->Show(TRUE), "restore candidate UI"); Harness::pump();
             check(popups().count == 1, "fallback did not restore candidate UI");
-            ShowWindow(owner.handle, SW_HIDE); layout(ime);
+            // Hiding an active window with ShowWindow(SW_HIDE) can move keyboard
+            // focus away and end the composition. Exercise layout changes while
+            // the same document still owns the composition.
+            constexpr UINT keep_position = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+            check(SetWindowPos(owner.handle, nullptr, 0, 0, 0, 0, keep_position | SWP_HIDEWINDOW) &&
+                !IsWindowVisible(owner.handle), "could not hide the editor without activation");
+            layout(ime);
+            check(ime.compositions() == 1 && ime.store->text == L"nihao", "hiding the editor ended the composition");
             check(popups().count == 0, "hidden editor retained a fallback popup");
-            ShowWindow(owner.handle, SW_SHOWNOACTIVATE);
+            check(SetWindowPos(owner.handle, nullptr, 0, 0, 0, 0, keep_position | SWP_SHOWWINDOW) &&
+                IsWindowVisible(owner.handle), "could not show the editor without activation");
             ime.store->text_extent_result = S_OK; ime.store->empty_text_extent = false;
             ime.store->selection_extent_only = false; layout(ime);
             const auto restored = popups(); check(restored.count == 1, "layout recovery lost the popup");
