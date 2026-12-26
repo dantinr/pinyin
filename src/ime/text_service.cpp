@@ -48,7 +48,7 @@ bool input_disabled(ITfContext* context) {
         compartment_enabled(context, GUID_COMPARTMENT_EMPTYCONTEXT);
 }
 enum class FieldKind { normal, sensitive, literal };
-FieldKind field_kind(ITfContext* context, TfEditCookie cookie) {
+FieldKind field_kind(ITfContext* context, TfEditCookie cookie, bool* private_scope = nullptr) {
     ComPtr<ITfReadOnlyProperty> property;
     TF_SELECTION selection{}; ULONG fetched = 0;
     if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) || !fetched) return FieldKind::sensitive;
@@ -62,6 +62,7 @@ FieldKind field_kind(ITfContext* context, TfEditCookie cookie) {
             InputScope* scopes = nullptr; UINT count = 0;
             if (SUCCEEDED(scope->GetInputScopes(&scopes, &count))) {
                 for (UINT i = 0; i < count; ++i) {
+                    if (private_scope && scopes[i] == IS_PRIVATE) *private_scope = true;
                     if (scopes[i] == IS_PASSWORD || scopes[i] == IS_NUMERIC_PASSWORD ||
                         scopes[i] == IS_NUMERIC_PIN || scopes[i] == IS_ALPHANUMERIC_PIN || scopes[i] == IS_ALPHANUMERIC_PIN_SET)
                         kind = FieldKind::sensitive;
@@ -79,6 +80,26 @@ FieldKind field_kind(ITfContext* context, TfEditCookie cookie) {
 }
 bool direct_input(ITfContext* context, TfEditCookie cookie) {
     return field_kind(context, cookie) == FieldKind::sensitive;
+}
+// Read a short, transient left context once per composition. Never extend the
+// application's selection, and fall back to ordinary ranking on an opaque host.
+std::string preceding_text(ITfContext* context, TfEditCookie cookie) {
+    TF_SELECTION selection{}; ULONG fetched = 0;
+    if (FAILED(context->GetSelection(cookie, TF_DEFAULT_SELECTION, 1, &selection, &fetched)) ||
+        !fetched || !selection.range) return {};
+    ComPtr<ITfRange> caret; caret.Attach(selection.range);
+    BOOL empty = FALSE;
+    if (FAILED(caret->IsEmpty(cookie,&empty)) || !empty) return {};
+    ComPtr<ITfRange> before;
+    if (FAILED(caret->Clone(&before)) || !before) return {};
+    LONG shifted = 0; wchar_t text[4]{}; ULONG count = 0;
+    if (FAILED(before->ShiftStart(cookie,-4,&shifted,nullptr)) || shifted >= 0 ||
+        FAILED(before->GetText(cookie,0,text,4,&count)) || !count || count > 4) return {};
+    const int skip = IS_LOW_SURROGATE(text[0]) ? 1 : 0;
+    char buffer[16];
+    const auto bytes = WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text+skip,static_cast<int>(count)-skip,
+                                            buffer,sizeof(buffer),nullptr,nullptr);
+    return std::string(buffer,bytes);
 }
 std::optional<char> punctuation_key(WPARAM key) {
     const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
@@ -180,6 +201,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
     ComPtr<ITfLangBarItemMgr> bar_manager_;
     ComPtr<LanguageBar> language_bar_;
     InputSession input_;
+    SessionPairs pairs_;
     Punctuation punctuation_;
     CandidateWindow window_;
     bool chinese_ = true;
@@ -217,6 +239,8 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         const bool enable_icons = next.rotate_icons && !settings_.rotate_icons;
         if (dictionary_ && next.learning != settings_.learning) {
             dictionary_->refresh();
+            pairs_.clear();
+            input_.set_preceding_text({});
             input_.refresh_candidates(dictionary_->lexicon(), dictionary_->users());
         }
         if (next.chinese_punctuation != settings_.chinese_punctuation) punctuation_.reset();
@@ -338,6 +362,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         discard_state(); return hr;
     }
     void finish_later() {
+        pairs_.clear();
         set_english(false);
         statistics_clock_.reset();
         // Queued layout/UI read sessions can run before the terminating write
@@ -355,6 +380,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
             });
     }
     void unobserve() noexcept {
+        pairs_.clear();
         bind_mintty_keys(nullptr);
         if (observed_) {
             ComPtr<ITfSource> source;
@@ -410,6 +436,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
                     MessageBeep(MB_ICONWARNING);
                     return S_FALSE;
                 }
+                pairs_.clear();
                 // Keep the preedit and confirmed segments intact. Space must
                 // confirm the new first row, even if the old one still exists.
                 input_.refresh_candidates(dictionary_->lexicon(), dictionary_->users(), false);
@@ -714,6 +741,10 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
             hr = composition_ ? finish(cookie, text) : insert_text(context, cookie, text);
         }
         if (hr == S_OK && result.action == InputAction::update) statistics_clock_ = clock;
+        if (hr == S_OK && result.action != InputAction::update) {
+            try { pairs_.finish(result, !suffix.empty()); }
+            catch (...) { pairs_.clear(); } // Never undo a successful application edit.
+        }
         if (hr == S_OK && result.action == InputAction::commit && !result.pronunciation.empty()) {
             if (statistics_) {
                 try { statistics_->record(result.text, clock.elapsed_ms(), local_statistics_date()); }
@@ -862,7 +893,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnActivated(REFCLSID clsid, REFGUID, BOOL activated) override {
         return protect([&] {
             if (!manager_) return S_OK;
-            if (clsid != service_id || !activated) { profile_active_ = false; return S_OK; }
+            if (clsid != service_id || !activated) { profile_active_ = false; pairs_.clear(); return S_OK; }
             if (!profile_active_) {
                 profile_active_ = true; refresh_settings(false);
                 if (language_bar_) language_bar_->rotate_icon(user_path_);
@@ -895,8 +926,11 @@ public:
             auto hr = observe(context); if (FAILED(hr)) return hr;
             auto target = ComPtr<ITfContext>(context);
             hr = request(context, TF_ES_SYNC | TF_ES_READWRITE, [this, target, translated, mark](TfEditCookie cookie) {
-                const auto kind = field_kind(target.Get(), cookie);
-                if (input_disabled(target.Get()) || kind == FieldKind::sensitive) return S_FALSE;
+                bool private_scope = false;
+                const auto kind = field_kind(target.Get(), cookie, &private_scope);
+                if (input_disabled(target.Get()) || kind == FieldKind::sensitive) {
+                    pairs_.clear(); return S_FALSE;
+                }
                 if (composition_ && !same_object(composing_.Get(), target.Get())) return S_FALSE;
                 auto previous = input_;
                 const bool word_confirmation = translated &&
@@ -939,7 +973,14 @@ public:
                     else if (FAILED(hr)) input_ = std::move(previous);
                     return hr;
                 }
-                if (input_.empty() && translated->type == InputKey::letter) dictionary_->refresh();
+                if (input_.empty() && translated->type == InputKey::letter) {
+                    dictionary_->refresh();
+                    if (dictionary_->enabled() && kind == FieldKind::normal && !private_scope &&
+                        translated->value >= 'a' && translated->value <= 'z') {
+                        const auto left = preceding_text(target.Get(),cookie);
+                        input_.set_preceding_text(left,pairs_.begin(left));
+                    } else pairs_.clear();
+                }
                 const auto result = input_.handle(translated->type, translated->value, dictionary_->lexicon(), dictionary_->users());
                 if (result.action == InputAction::pass) return S_FALSE;
                 const auto hr = apply_result(target.Get(), cookie, result);

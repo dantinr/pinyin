@@ -78,6 +78,58 @@ int wmain(int argc, wchar_t* argv[]) {
     try {
         check(argc == 2 && SUCCEEDED(initialized), "test setup failed");
         {
+            TestWorkspace context_workspace;
+            const auto path = pinyin::default_user_path();
+            {
+                Harness ime(argv[1]);
+                ime.store->insert_external(L"我正在四川");
+                ime.type("chengdu");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"成都" &&
+                    ime.store->text==L"我正在四川chengdu" && personal_words(path).empty(),
+                    "context ranking edited or saved preceding document text");
+                ime.key(VK_ESCAPE);
+                ime.store->insert_external(L"。"); ime.type("chengdu");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"程度", "context crossed punctuation");
+                ime.key(VK_ESCAPE);
+                ime.store->insert_external(L"组织"); ime.type("zhineng");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"职能","organization context was ignored");
+                ime.key(VK_ESCAPE);
+                ime.store->insert_external(L"人工"); ime.type("zhineng");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"智能","compound context was ignored");
+                ime.key(VK_SPACE);
+                const auto records = personal_words(path);
+                check(ime.store->text==L"我正在四川。组织人工智能" && records.size()==1 &&
+                    records.at({"zhi neng","智能"})==1, "committing a suggestion copied application context into learning");
+                ime.type("shuju"); choose(ime,L"数据");
+                ime.type("shishi");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"实时","missing adjacent candidate after IME commit");
+                choose(ime,L"事实");
+                ime.type("shuju"); choose(ime,L"数据");
+                ime.type("shishi");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"事实","session did not reuse the corrected pair");
+                ime.key(VK_ESCAPE);
+                ime.keys->OnSetFocus(FALSE); Harness::pump(); ime.keys->OnSetFocus(TRUE); Harness::pump();
+                ime.type("shishi");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"实时","session pair survived focus loss");
+                ime.key(VK_ESCAPE);
+                check(!personal_words(path).count({"shu ju shi shi","数据事实"}),
+                    "separate confirmations were joined in persistent storage");
+                ime.close(); check(ime.unload_result==S_OK,"context read retained TSF objects");
+            }
+            for (const auto scope : {IS_PRIVATE, IS_URL, IS_EMAIL_SMTPEMAILADDRESS, IS_NUMBER}) {
+                Harness ime(argv[1], scope);
+                ime.store->insert_external(L"四川"); ime.type("chengdu");
+                check(candidate_text(*candidate_list(ime).Get(),0)==L"程度","context used in a restricted input scope");
+                ime.key(VK_ESCAPE); ime.close();
+                check(ime.unload_result==S_OK,"private scope retained TSF objects");
+            }
+            pinyin::set_ime_learning(path,false);
+            Harness ime(argv[1]); ime.store->insert_external(L"四川"); ime.type("chengdu");
+            check(candidate_text(*candidate_list(ime).Get(),0)==L"程度","disabled learning used document context");
+            ime.key(VK_ESCAPE); ime.close();
+            check(ime.unload_result==S_OK,"disabled context retained TSF objects");
+        }
+        {
             TestWorkspace feedback_workspace; TestWindow owner;
             const auto path = pinyin::default_user_path();
             Harness ime(argv[1]); ime.store->window = owner.window;

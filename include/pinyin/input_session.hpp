@@ -14,6 +14,20 @@ struct InputResult {
     std::set<UserKey> corrections; // Non-first choices, counted only after a successful commit.
 };
 
+// Short-lived preferences for consecutive, successful IME commits in one
+// focused field. Text obtained from the host is only compared, never stored.
+class SessionPairs {
+public:
+    UserDictionary begin(std::string_view preceding);
+    void finish(const InputResult& result, bool ends_phrase);
+    void clear() noexcept;
+private:
+    struct Pair { std::string left; UserKey right; bool corrected; };
+    std::vector<Pair> pairs_;
+    std::string previous_;
+    bool active_ = false;
+};
+
 // Platform-independent composition state. No persistence or application text access.
 class InputSession {
 public:
@@ -26,6 +40,7 @@ public:
     InputResult confirm_remaining(const Lexicon& lexicon, const UserDictionary& users = {});
     void refresh_candidates(const Lexicon& lexicon, const UserDictionary& users = {}, bool preserve_selection = true);
     void clear() noexcept;
+    void set_preceding_text(std::string_view text, UserDictionary adjacent = {});
     const std::string& raw() const noexcept { return raw_; }
     std::string confirmed_text() const;
     std::string preedit() const { return confirmed_text() + raw_; }
@@ -41,6 +56,8 @@ private:
     struct Segment { Candidate word; std::string spelling; bool corrected; };
     std::vector<Segment> segments_;
     std::string raw_;
+    std::string preceding_; // Transient, for this composition only.
+    UserDictionary adjacent_;
     std::vector<Candidate> candidates_;
     std::size_t cursor_ = 0;
     std::size_t selected_ = 0;

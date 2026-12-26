@@ -115,7 +115,8 @@ Candidate ranked(const Entry& entry, const UserDictionary& users) {
 }
 int priority(const Candidate& word) {
     if (word.feedback.preference == WordPreference::demoted) return 5;
-    if (!word.completed && word.feedback.preference == WordPreference::pinned) return -1;
+    if (!word.completed && word.feedback.preference == WordPreference::pinned) return -2;
+    if (!word.completed && word.context_match) return -1;
     if (!word.completed && (word.selections || word.phrase_support >= 2)) return 0;
     if (word.synthesized) return 4;
     return word.completed ? 3 : 2;
@@ -126,13 +127,20 @@ double evidence(const Candidate& word) {
     // Keep a bounded frequency prior among learned homophones. One correction
     // should not displace an equally used word a hundred times more common.
     const double prior = 1.5 * std::log1p(static_cast<double>(std::min<std::uint64_t>(word.weight, 12000)));
-    return 4.0 * word.selections + 6.0 * word.feedback.corrections + word.phrase_support + prior;
+    // Keep early choices responsive, but allow a new habit to displace a
+    // much older one without having to repeat its entire lifetime count.
+    const double history = 4.0 * word.selections + 6.0 * word.feedback.corrections + word.phrase_support;
+    const double long_term = history <= 10 ? history : 10 + 2 * std::log1p((history - 10) / 2);
+    const double recent = 2 * std::min(1.0,word.recent) + 1.5 * std::min(16.0,word.recent);
+    const double indirect = word.phrase_support >= 2 ? std::min(10.0,word.recent_support) : 0;
+    return long_term + recent + indirect + prior;
 }
 bool preferred(const Candidate& a, const Candidate& b) {
     // Preserve full-pinyin choices when an input can also be read as initials.
     if (a.abbreviations != b.abbreviations) return a.abbreviations < b.abbreviations;
     if (priority(a) != priority(b)) return priority(a) < priority(b);
-    if (priority(a) == 0) {
+    if (priority(a) == -1 && a.context_match != b.context_match) return a.context_match > b.context_match;
+    if (priority(a) <= 0) {
         const auto left = evidence(a), right = evidence(b);
         if (left != right) return left > right;
     }
@@ -328,6 +336,9 @@ void Lexicon::record_correction(const UserKey& key) {
     auto& count = feedback_[key].corrections;
     if (count < max_weight) ++count;
 }
+void Lexicon::record_recent(const UserKey& key, RecentUse use) {
+    feedback_[key].recent.merge(use);
+}
 WordFeedback Lexicon::feedback_for(const std::string& reading, const std::string& text) const {
     if (feedback_.empty()) return {};
     const auto found = feedback_.find({reading, text});
@@ -335,6 +346,7 @@ WordFeedback Lexicon::feedback_for(const std::string& reading, const std::string
 }
 bool Lexicon::apply_feedback(Candidate& word) const {
     word.feedback = feedback_for(word.pronunciation, word.text);
+    word.recent = word.feedback.recent.at(today_);
     return word.feedback.preference != WordPreference::hidden;
 }
 std::vector<UserKey> Lexicon::hidden_words(const std::string& input) const {
@@ -442,9 +454,11 @@ std::vector<bool> Lexicon::phrase_boundaries(const std::string& text, const std:
     return boundary;
 }
 
-std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, const UserDictionary& users) const {
+std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, const UserDictionary& users,
+                                                    std::string_view preceding) const {
     if (query.size() < 2 || (users.empty() && merged_phrases_.empty())) return {};
-    UserDictionary support;
+    struct Support { std::uint64_t uses = 0, adjacent = 0; double recent = 0; };
+    std::map<UserKey, Support> support;
     const auto collect = [&](const std::string& text, const std::string& full_reading, std::uint64_t uses) {
         if (full_reading.find(query.front()) == std::string::npos) return;
         const auto offsets = han_boundaries(text);
@@ -488,8 +502,28 @@ std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, con
                     // repeated source unlimited votes without a known neighbour.
                     const bool anchored = (start && !boundary[start - 1]) ||
                                           (end + 2 < parts.size() && !boundary[end + 2]);
-                    if (inserted.second)
-                        support[*inserted.first] += known != word_readings_.end() || anchored ? uses : 1;
+                    if (inserted.second) {
+                        const auto source = feedback_for(full_reading, text);
+                        if (source.preference == WordPreference::hidden || source.preference == WordPreference::demoted) break;
+                        auto& votes = support[*inserted.first];
+                        const auto count = known != word_readings_.end() || anchored ? uses : 1;
+                        votes.uses += count;
+                        votes.recent += std::min(static_cast<double>(count), source.recent.at(today_));
+                        // Use only an aligned preceding word, never a single
+                        // coincidental character from the middle of a phrase.
+                        if (start >= 2 && !preceding.empty() && boundary[start]) {
+                            for (std::size_t len = 2; len <= std::min<std::size_t>(4,start); ++len) {
+                                if (!boundary[start - len]) continue;
+                                const auto size = offsets[start] - offsets[start - len];
+                                if (size <= preceding.size() &&
+                                    preceding.substr(preceding.size() - size) ==
+                                        std::string_view(text).substr(offsets[start - len], size)) {
+                                    votes.adjacent += count;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     break;
                 }
                 if (query[consumed] == '\'') ++consumed;
@@ -526,10 +560,12 @@ std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, con
             candidate.pronunciation = item.first.first;
             candidate.weight = 1;
             candidate.synthesized = true;
-            candidate.score = std::log1p(static_cast<double>(item.second));
+            candidate.score = std::log1p(static_cast<double>(item.second.uses));
         }
         candidate.input_end = query.size();
-        candidate.phrase_support = item.second;
+        candidate.phrase_support = item.second.uses;
+        candidate.recent_support = item.second.recent;
+        if (item.second.adjacent >= 2) candidate.context_match = 4;
         if (!apply_feedback(candidate) || (candidate.feedback.reset && !candidate.selections)) continue;
         result.push_back(std::move(candidate));
     }
@@ -592,8 +628,19 @@ void Lexicon::match_prefixes(std::size_t node, std::size_t offset, const std::st
 
 std::vector<Candidate> Lexicon::lookup_composition(const std::string& input,
                                                 const UserDictionary& users, std::size_t limit,
-                                                std::size_t recommendation_limit) const {
+                                                std::size_t recommendation_limit, std::string_view preceding,
+                                                const UserDictionary& adjacent) const {
     const auto query = normalize_query(input);
+    preceding = preceding_han(preceding);
+    const auto associate = [&](Candidate& candidate) {
+        if (preceding.empty() || candidate.input_end != query.size() || candidate.completed || candidate.synthesized) return;
+        candidate.context_match = std::max(candidate.context_match,context_score(preceding,candidate,users));
+        if (!adjacent.empty() && candidate.selections) {
+            const auto local = adjacent.find({candidate.pronunciation,candidate.text});
+            if (local != adjacent.end() && local->second >= 2)
+                candidate.context_match = 4 + static_cast<unsigned>(std::min<std::uint64_t>(local->second,64));
+        }
+    };
     const bool budgeted = recommendation_limit != std::numeric_limits<std::size_t>::max();
     const auto recommended = [](const Candidate& word) { return word.synthesized || word.completed; };
     // Retain a stored alternative until the recommendation budget is applied.
@@ -617,19 +664,21 @@ std::vector<Candidate> Lexicon::lookup_composition(const std::string& input,
         candidate.completed = match.completed;
         if (end == query.size() && !match.abbreviations && !match.completed) exact_word = true;
         if (!apply_feedback(candidate)) continue;
+        associate(candidate);
         const auto key = key_for(candidate);
         const auto previous = unique.find(key);
         if (previous == unique.end() || preferred(candidate, previous->second) ||
             (!preferred(previous->second, candidate) && candidate.pronunciation < previous->second.pronunciation))
             unique[key] = std::move(candidate);
     }
-    for (auto& candidate : personal_fragments(query, users)) {
+    for (auto& candidate : personal_fragments(query, users, preceding)) {
+        associate(candidate);
         const auto key = key_for(candidate);
         const auto previous = unique.find(key);
         if (previous == unique.end() || preferred(candidate, previous->second)) unique[key] = std::move(candidate);
     }
     if (limit && recommendation_limit && !exact_word) {
-        for (auto& candidate : decode_normalized(query, users, 5, full_spelling)) {
+        for (auto& candidate : decode_normalized(query, users, 5, full_spelling, preceding)) {
             if (!candidate.synthesized) continue; // Exact matches are already in the prefix index.
             if (budgeted && unique.count({candidate.text, candidate.input_end, false})) continue;
             unique.try_emplace(key_for(candidate), std::move(candidate));

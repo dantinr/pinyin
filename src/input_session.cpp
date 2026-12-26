@@ -3,8 +3,43 @@
 #include <stdexcept>
 
 namespace pinyin {
+void SessionPairs::clear() noexcept {
+    active_ = false;
+    previous_.clear();
+    pairs_.clear();
+}
+UserDictionary SessionPairs::begin(std::string_view preceding) {
+    active_ = true;
+    const auto left = preceding_han(preceding);
+    const auto matches = [&](const std::string& value) {
+        return !value.empty() && left.size() >= value.size() && left.substr(left.size() - value.size()) == value;
+    };
+    // A moved caret, punctuation, or another application edit breaks adjacency.
+    if (!matches(previous_)) previous_.clear();
+    UserDictionary choices;
+    for (const auto& pair : pairs_) if (matches(pair.left)) choices[pair.right] += pair.corrected ? 2 : 1;
+    return choices;
+}
+void SessionPairs::finish(const InputResult& result, bool ends_phrase) {
+    if (!active_ || result.action != InputAction::commit || result.pronunciation.empty()) {
+        previous_.clear(); active_ = false; return;
+    }
+    active_ = false;
+    const auto tail = preceding_han(result.text);
+    if (!previous_.empty() && tail == result.text && result.pronunciation.find(' ') != std::string::npos) {
+        const UserKey key{result.pronunciation,result.text};
+        if (pairs_.size() == 32) pairs_.erase(pairs_.begin());
+        pairs_.push_back({previous_,key,result.corrections.count(key) != 0});
+    }
+    previous_ = ends_phrase ? std::string_view{} : tail;
+}
 void InputSession::clear() noexcept {
-    raw_.clear(); segments_.clear(); candidates_.clear(); cursor_ = 0; selected_ = 0; literal_ = false;
+    raw_.clear(); preceding_.clear(); adjacent_.clear(); segments_.clear(); candidates_.clear();
+    cursor_ = 0; selected_ = 0; literal_ = false;
+}
+void InputSession::set_preceding_text(std::string_view text, UserDictionary adjacent) {
+    preceding_ = preceding_han(text);
+    adjacent_ = std::move(adjacent);
 }
 std::string InputSession::confirmed_text() const {
     std::string text;
@@ -41,9 +76,14 @@ void InputSession::undo_segment() {
 }
 void InputSession::refresh(const Lexicon& lexicon, const UserDictionary& users) {
     candidates_.clear(); selected_ = 0;
-    if (raw_.empty()) { if (empty()) literal_ = false; return; }
+    if (raw_.empty()) { if (empty()) clear(); return; }
     if (literal_) return;
-    try { candidates_ = lexicon.lookup_composition(raw_, users, std::numeric_limits<std::size_t>::max(), recommendation_limit); }
+    try {
+        static const UserDictionary no_pairs;
+        candidates_ = lexicon.lookup_composition(raw_, users, std::numeric_limits<std::size_t>::max(),
+                                                 recommendation_limit, preceding_ + confirmed_text(),
+                                                 segments_.empty() ? adjacent_ : no_pairs);
+    }
     catch (const std::invalid_argument&) {} // An unfinished apostrophe is a valid editing state.
 }
 void InputSession::refresh_candidates(const Lexicon& lexicon, const UserDictionary& users, bool preserve_selection) {

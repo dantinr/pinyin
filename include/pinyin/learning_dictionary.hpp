@@ -28,6 +28,7 @@ private:
     std::filesystem::path seed_;
     std::uint64_t revision_ = 0, usage_revision_ = 0;
     UserDictionary users_, pending_, pending_corrections_;
+    RecentMap pending_recent_;
     std::filesystem::path user_path_;
     bool enabled_ = false;
     bool available_ = true;

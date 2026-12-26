@@ -57,7 +57,7 @@ std::vector<Candidate> Lexicon::decode(const std::string& input,
 }
 std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
                                                  const UserDictionary& users, std::size_t limit,
-                                                 bool conservative) const {
+                                                 bool conservative, std::string_view preceding) const {
     auto result = lookup(query, users, limit);
     for (auto& word : result) word.input_end = query.size();
     if (limit == 0 || (result.size() == limit && result.back().abbreviations == 0 && !result.back().completed)) return result;
@@ -76,6 +76,8 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
             const auto count = static_cast<std::size_t>(std::count(word.pronunciation.begin(), word.pronunciation.end(), ' ') + 1);
             const auto user = users.find({word.pronunciation, word.text});
             const auto uses = user == users.end() ? 0 : user->second + feedback.corrections;
+            const double history = uses <= 3 ? static_cast<double>(uses) : 3 + 3 * std::log1p((uses - 3) / 3.0);
+            const double effective = history + 4 * std::min(16.0,feedback.recent.at(today_));
             // A personal choice has an immediate effect inside sentences too,
             // including a new word whose base weight is only one.
             const auto weight = uses ? std::max<std::uint64_t>(word.weight, 12000) : word.weight;
@@ -84,8 +86,11 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
             // without rewarding extra syllables in an ambiguous segmentation.
             const double adjustment = feedback.preference == WordPreference::demoted ? -50.0 :
                                       feedback.preference == WordPreference::pinned ? 3.0 : 0.0;
-            const auto score = adjustment + count * (std::log1p(static_cast<double>(weight)) - std::log1p(12000.0)) +
-                2.0 * std::log1p(static_cast<double>(uses)) - word_boundary_penalty - (match.completed ? 0.75 : 0.0);
+            const double associated = !start && !match.completed && !preceding.empty() &&
+                feedback.preference == WordPreference::normal ? context_score(preceding,word,users) : 0;
+            const auto score = adjustment + associated +
+                count * (std::log1p(static_cast<double>(weight)) - std::log1p(12000.0)) +
+                2.0 * std::log1p(effective) - word_boundary_penalty - (match.completed ? 0.75 : 0.0);
             const bool single = count == 1 && std::count_if(word.text.begin(), word.text.end(), [](unsigned char c) {
                 return (c & 0xc0) != 0x80;
             }) == 1;
@@ -101,9 +106,12 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
             if (edges.size() > edges_per_end) edges.resize(edges_per_end);
             for (const auto& edge : edges) {
                 const auto& word = entries_[edge.id];
+                const bool pairable = start && !edge.single && !edge.completed &&
+                    feedback_for(word.pronunciation,word.text).preference == WordPreference::normal;
                 for (const auto& prefix : paths[start]) {
                     auto& beam = paths[edge.end];
-                    const auto score = prefix.score + edge.score;
+                    const auto score = prefix.score + edge.score +
+                        (pairable && common_pair(prefix.text, word.text) ? 3.0 : 0.0);
                     const auto abbreviations = prefix.abbreviations + edge.abbreviations;
                     if (beam.size() == beam_width &&
                         (abbreviations > beam.back().abbreviations ||

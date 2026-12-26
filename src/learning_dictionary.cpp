@@ -59,13 +59,14 @@ Lexicon LearningDictionary::merged(const UserDictionary& users) const {
     return lexicon;
 }
 void LearningDictionary::refresh() {
+    active_.set_ranking_day(ranking_day());
     const bool enabled = ime_learning_enabled(user_path_);
     if (!enabled) {
         if (enabled_) {
             base_.clear_phrase_history();
             active_ = base_;
         }
-        users_.clear(); pending_.clear(); pending_corrections_.clear();
+        users_.clear(); pending_.clear(); pending_corrections_.clear(); pending_recent_.clear();
         usage_revision_ = 0;
         enabled_ = false;
     }
@@ -84,8 +85,8 @@ void LearningDictionary::refresh() {
             // Reload counts only when another process changed them in between.
             if (enabled && !pending_.empty()) {
                 try {
-                    const auto previous = record_selections(user_path_,pending_,pending_corrections_);
-                    pending_.clear(); pending_corrections_.clear();
+                    const auto previous = record_selections(user_path_,pending_,pending_corrections_,pending_recent_);
+                    pending_.clear(); pending_corrections_.clear(); pending_recent_.clear();
                     usage = previous + 1;
                     if (usage_revision_ == previous) usage_revision_ = usage;
                 } catch (const std::exception&) {
@@ -134,7 +135,10 @@ void LearningDictionary::refresh() {
             auto feedback = dictionary_feedback(user_path_);
             for (const auto& entry : pending_corrections_)
                 feedback[entry.first].corrections += entry.second;
+            for (const auto& entry : pending_recent_)
+                feedback[entry.first].recent.merge(entry.second);
             const auto stored = active_.size();
+            active_.set_ranking_day(ranking_day());
             active_.set_feedback(std::move(feedback));
             temporary_pins_ = active_.size() != stored;
         }
@@ -167,15 +171,20 @@ bool LearningDictionary::remember(const InputResult& result) noexcept {
             word.text = selected.text; word.pronunciation = selected.pronunciation;
             learn(confirmed, word);
         }
+        const RecentUse use{ranking_day(),1.0};
         for (const auto& selected : confirmed) {
             word.text = selected.first.second; word.pronunciation = selected.first.first;
             if (!users_.count(selected.first)) {
                 active_.add({word.text, word.pronunciation, 1, true});
                 if (temporary_pins_) usage_revision_ = 0; // May have confirmed a previously virtual word.
             }
-            if (unified_path(user_path_) && result.corrections.count(selected.first)) {
-                learn(pending_corrections_, word);
-                active_.record_correction(selected.first);
+            if (unified_path(user_path_)) {
+                pending_recent_[selected.first].merge(use);
+                active_.record_recent(selected.first,use);
+                if (result.corrections.count(selected.first)) {
+                    learn(pending_corrections_, word);
+                    active_.record_correction(selected.first);
+                }
             }
             learn(pending_, word);
             learn(users_, word);

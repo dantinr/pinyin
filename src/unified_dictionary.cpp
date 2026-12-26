@@ -9,6 +9,7 @@
 #include <winsqlite/winsqlite3.h>
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -53,6 +54,14 @@ struct Database {
              " corrections INTEGER NOT NULL DEFAULT 0 CHECK(corrections BETWEEN 0 AND 1000000000),"
              " reset INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(reading,word)) WITHOUT ROWID;"
              "INSERT OR IGNORE INTO metadata VALUES('feedback',1);"
+             "CREATE TABLE IF NOT EXISTS recent_use (reading TEXT NOT NULL, word TEXT NOT NULL,"
+             " day INTEGER NOT NULL CHECK(day>=0), amount REAL NOT NULL CHECK(amount>=0),"
+             " PRIMARY KEY(reading,word)) WITHOUT ROWID;"
+             "CREATE TRIGGER IF NOT EXISTS forget_recent AFTER DELETE ON words BEGIN "
+             " DELETE FROM recent_use WHERE reading=OLD.reading AND word=OLD.word; END;"
+             "CREATE TRIGGER IF NOT EXISTS reset_recent AFTER UPDATE OF uses ON words WHEN NEW.uses=0 BEGIN "
+             " DELETE FROM recent_use WHERE reading=NEW.reading AND word=NEW.word; END;"
+             "INSERT OR IGNORE INTO metadata VALUES('recency',1);"
              "INSERT OR IGNORE INTO metadata VALUES('revision',1);"
              "INSERT OR IGNORE INTO metadata VALUES('usage',1);");
     }
@@ -71,6 +80,14 @@ struct Statement {
     }
     void bind(int index, Count value) {
         require_sql(sqlite3_bind_int64(handle.get(), index, static_cast<sqlite3_int64>(value)));
+    }
+    void bind_recent(RecentUse use) {
+        if (!std::isfinite(use.count) || use.count < 0) throw std::runtime_error("invalid recent usage");
+        bind(3, use.day);
+        require_sql(sqlite3_bind_double(handle.get(), 4, use.count));
+    }
+    RecentUse recent(int index) const {
+        return {number(index),sqlite3_column_double(handle.get(), index + 1)};
     }
     void key(const UserKey& k) { bind(1, k.first); bind(2, k.second); }
     bool row() {
@@ -185,7 +202,8 @@ void prepare_dictionary(const Path& path, const Path& seed) {
     const auto root = path.parent_path();
     const auto legacy = root / L"words.user.tsv";
     auto current = [&](Database& db) {
-        return property(db,"seed") == version && property(db,"unified") == "1" && property(db,"feedback") == "1";
+        return property(db,"seed") == version && property(db,"unified") == "1" &&
+            property(db,"feedback") == "1" && property(db,"recency") == "1";
     };
     if (std::filesystem::exists(path) && std::filesystem::file_size(path)) {
         Database db(path);
@@ -245,7 +263,8 @@ Count dictionary_revision(const Path& path, Count* usage) {
     if (usage) *usage = version.number(1);
     return version.number(0);
 }
-Count record_selections(const Path& path, const UserDictionary& delta, const UserDictionary& corrections) {
+Count record_selections(const Path& path, const UserDictionary& delta, const UserDictionary& corrections,
+                        const RecentMap& recent) {
     UserStore writer(path,100);
     Database db(path,true);
     db.exec("BEGIN IMMEDIATE");
@@ -255,6 +274,8 @@ Count record_selections(const Path& path, const UserDictionary& delta, const Use
         "ON CONFLICT(reading,word) DO UPDATE SET uses=min(1000000000,uses+excluded.uses)");
     Statement correct(db,"INSERT INTO word_feedback(reading,word,corrections) VALUES(?,?,?) "
         "ON CONFLICT(reading,word) DO UPDATE SET corrections=min(1000000000,corrections+excluded.corrections)");
+    Statement last(db,"SELECT day,amount FROM recent_use WHERE reading=? AND word=?");
+    Statement activity(db,"INSERT OR REPLACE INTO recent_use(reading,word,day,amount) VALUES(?,?,?,?)");
     Count added = 0;
     for (const auto& item : delta) {
         validate_text(item.first.second);
@@ -264,6 +285,15 @@ Count record_selections(const Path& path, const UserDictionary& delta, const Use
         if (!known.row()) ++added;
         known.reset();
         learn.key(item.first); learn.bind(3,item.second); learn.run();
+        // Merge the original selection days even when an earlier write was
+        // deferred. Restoring a backup or syncing uses save_counts instead.
+        last.key(item.first);
+        auto aggregate = last.row() ? last.recent(0) : RecentUse{};
+        last.reset();
+        const auto added_use = recent.find(item.first);
+        aggregate.merge(added_use == recent.end() ? RecentUse{ranking_day(),static_cast<double>(item.second)}
+                                                  : added_use->second);
+        activity.key(item.first); activity.bind_recent(aggregate); activity.run();
         const auto adjusted = corrections.find(item.first);
         if (adjusted != corrections.end()) {
             correct.key(item.first); correct.bind(3,std::min(item.second,adjusted->second)); correct.run();
@@ -283,6 +313,12 @@ FeedbackMap dictionary_feedback(const Path& path) {
         validate_text(key.second);
         if (normalize_pronunciation(key.first) != key.first) throw std::runtime_error("invalid feedback reading");
         result.emplace(std::move(key), WordFeedback{static_cast<WordPreference>(read.number(2)),read.number(3),read.number(4)!=0});
+    }
+    Statement activity(db,"SELECT reading,word,day,amount FROM recent_use");
+    while (activity.row()) {
+        const auto use = activity.recent(2);
+        if (!std::isfinite(use.count) || use.count < 0) throw std::runtime_error("invalid recent usage");
+        result[{activity.text(0),activity.text(1)}].recent = use;
     }
     return result;
 }

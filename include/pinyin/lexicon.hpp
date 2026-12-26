@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pinyin {
@@ -20,10 +21,21 @@ struct Entry {
 
 enum class WordPreference { normal = 0, pinned = 1, demoted = 2, hidden = 3 };
 enum class CandidateAction { pin, demote, hide, reset, erase, restore };
+// One decaying aggregate per reading and text. No per-event or per-day log.
+std::uint64_t ranking_day() noexcept;
+std::string_view preceding_han(std::string_view text) noexcept;
+bool common_pair(std::string_view preceding, std::string_view word);
+struct RecentUse {
+    std::uint64_t day = 0;
+    double count = 0;
+    double at(std::uint64_t today) const noexcept;
+    void merge(RecentUse other) noexcept;
+};
 struct WordFeedback {
     WordPreference preference = WordPreference::normal;
     std::uint64_t corrections = 0;
     bool reset = false;
+    RecentUse recent;
 };
 
 struct Candidate : Entry {
@@ -36,12 +48,15 @@ struct Candidate : Entry {
     bool synthesized = false; // A complete candidate assembled from multiple words.
     bool completed = false; // The final typed syllable is a prefix of its full reading.
     WordFeedback feedback;
+    double recent = 0, recent_support = 0;
+    unsigned context_match = 0;
 };
 
 // A user record is a word and its pronunciation, never a keystroke history.
 using UserKey = std::pair<std::string, std::string>; // pronunciation, text
 using UserDictionary = std::map<UserKey, std::uint64_t>;
 using FeedbackMap = std::map<UserKey, WordFeedback>;
+using RecentMap = std::map<UserKey, RecentUse>;
 
 std::string normalize_query(const std::string& input);
 std::string normalize_pronunciation(const std::string& input);
@@ -59,6 +74,8 @@ public:
     void clear_phrase_history() noexcept { merged_phrases_.clear(); }
     void set_feedback(FeedbackMap feedback);
     void record_correction(const UserKey& key);
+    void record_recent(const UserKey& key, RecentUse use);
+    void set_ranking_day(std::uint64_t day) noexcept { today_ = day; }
     std::vector<UserKey> hidden_words(const std::string& input) const;
     std::vector<Candidate> lookup(const std::string& input,
                                   const UserDictionary& users = {},
@@ -74,7 +91,9 @@ public:
     std::vector<Candidate> lookup_composition(const std::string& input,
                                              const UserDictionary& users = {},
                                              std::size_t limit = std::numeric_limits<std::size_t>::max(),
-                                             std::size_t recommendation_limit = std::numeric_limits<std::size_t>::max()) const;
+                                             std::size_t recommendation_limit = std::numeric_limits<std::size_t>::max(),
+                                             std::string_view preceding = {},
+                                             const UserDictionary& adjacent = {}) const;
     std::size_t size() const noexcept { return entries_.size(); }
     const std::vector<Entry>& entries() const noexcept { return entries_; }
 
@@ -93,16 +112,19 @@ private:
     std::map<std::string, std::set<std::string>> word_readings_;
     std::map<std::string, std::vector<std::size_t>> merged_phrases_;
     FeedbackMap feedback_;
+    std::uint64_t today_ = ranking_day();
     WordFeedback feedback_for(const std::string& reading, const std::string& word) const;
     bool apply_feedback(Candidate& word) const;
     std::vector<bool> phrase_boundaries(const std::string& text, const std::vector<std::size_t>& offsets,
                                         const std::vector<std::string>& parts) const;
     std::vector<Candidate> decode_normalized(const std::string& query,
                                             const UserDictionary& users, std::size_t limit,
-                                            bool conservative = false) const;
+                                            bool conservative = false, std::string_view preceding = {}) const;
     void match_prefixes(std::size_t node, std::size_t offset, const std::string& query,
                         std::vector<Match>& result) const;
-    std::vector<Candidate> personal_fragments(const std::string& query, const UserDictionary& users) const;
+    std::vector<Candidate> personal_fragments(const std::string& query, const UserDictionary& users,
+                                              std::string_view preceding = {}) const;
+    unsigned context_score(std::string_view preceding, const Entry& word, const UserDictionary& users) const;
 };
 
 void learn(UserDictionary& users, const Candidate& candidate);
