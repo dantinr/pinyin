@@ -2,6 +2,12 @@
 
 **Windows x64 中文拼音输入法。** 默认离线，支持全拼、简拼混输、整句输入和本地学习。你可以在本机管理词库，也可以主动连接自己的同步服务。
 
+[![Windows 发布构建状态](https://github.com/dantinr/pinyin/actions/workflows/release.yml/badge.svg?event=push)](https://github.com/dantinr/pinyin/actions/workflows/release.yml)
+[![当前发布版本](https://img.shields.io/github/v/release/dantinr/pinyin?include_prereleases&sort=date)](https://github.com/dantinr/pinyin/releases)
+[![发布附件下载量](https://img.shields.io/github/downloads/dantinr/pinyin/total?label=asset%20downloads)](https://github.com/dantinr/pinyin/releases)
+[![支持 Windows x64](https://img.shields.io/badge/platform-Windows%20x64-0078D4)](#快速开始)
+[![MIT 许可证](https://img.shields.io/github/license/dantinr/pinyin)](LICENSE)
+
 [下载 Windows x64 安装包](https://github.com/dantinr/pinyin/releases) · [安装与启用](#快速开始) · [常见问题](#安装与启用常见问题) · [使用文档](#使用文档) · [反馈问题](https://github.com/dantinr/pinyin/issues)
 
 ## 快速开始
