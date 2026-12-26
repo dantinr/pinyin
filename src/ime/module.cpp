@@ -46,7 +46,7 @@ HRESULT registry_value(const std::wstring& key, const wchar_t* name, const std::
 }
 constexpr const GUID* categories[] = {
     &GUID_TFCAT_TIP_KEYBOARD, &GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER, &GUID_TFCAT_TIPCAP_UIELEMENTENABLED,
-    &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT
+    &GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT, &GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT
 };
 HRESULT unregister_server() {
     HRESULT result = S_OK;

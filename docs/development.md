@@ -45,6 +45,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\register-ime.p
 
 它为简体中文 `0x0804` 注册“拼音隐私输入法”。在新打开的记事本或浏览器文本框中按 Win + 空格选择它，再验证 `nihao → 空格 → 你好`。注册不修改默认输入法，不替换其他输入法。注册后 DLL 与同目录 `data\base.tsv` 必须保留在原位置。
 
+Skydive 等 WinUI 桌面应用可能以 `TF_TMF_IMMERSIVEMODE` 激活 TSF。升级旧版时需要重新注册 DLL，让 Windows 识别 `GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT`。输入法在此模式下先检查宿主是否处于 AppContainer，确认是普通桌面进程后才读取词库。`tsf_integration` 覆盖激活、候选、上屏和密码框。验证系统注册时，在 Skydive 的输入框中先选择微软拼音，再按 Win + 空格切回拼音隐私输入法，确认输入 `nihao` 后按空格能上屏“你好”。
+
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\unregister-ime.ps1 -DllPath .\build\Release\private_pinyin_ime.dll
 ```

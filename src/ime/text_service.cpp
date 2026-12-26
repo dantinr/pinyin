@@ -813,7 +813,15 @@ public:
         return protect([&] {
             if (!manager || client == TF_CLIENTID_NULL) return E_INVALIDARG;
             if (manager_) return E_UNEXPECTED;
-            if (flags & (TF_TMF_SECUREMODE | TF_TMF_COMLESS | TF_TMF_IMMERSIVEMODE)) return E_NOTIMPL;
+            if (flags & (TF_TMF_SECUREMODE | TF_TMF_COMLESS)) return E_NOTIMPL;
+            // WinUI desktop threads can use immersive TSF without an AppContainer.
+            // Check the host token before opening the desktop user's dictionary.
+            if (flags & TF_TMF_IMMERSIVEMODE) {
+                DWORD in_container = 0, bytes = 0;
+                if (!GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer,
+                        &in_container, sizeof(in_container), &bytes)) return HRESULT_FROM_WIN32(GetLastError());
+                if (in_container) return E_NOTIMPL;
+            }
             user_path_.clear();
             try { user_path_ = default_user_path(); } catch (const std::exception&) {}
             settings_ = read_ime_settings(user_path_);

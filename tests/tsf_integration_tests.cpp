@@ -78,6 +78,34 @@ int wmain(int argc, wchar_t* argv[]) {
     try {
         check(argc == 2 && SUCCEEDED(initialized), "test setup failed");
         {
+            TestWorkspace workspace;
+            Harness ime(argv[1]);
+            // A full-trust WinUI desktop host can request immersive TSF activation.
+            // Reuse the active profile's client ID and real TSF document.
+            ComPtr<ITfClientId> clients;
+            Harness::require(ime.manager.As(&clients), "get TSF client IDs");
+            TfClientId service_client = TF_CLIENTID_NULL;
+            Harness::require(clients->GetClientId(service_id, &service_client), "get service client ID");
+            clients.Reset();
+            Harness::require(ime.service->Deactivate(), "deactivate before immersive activation");
+            check(ime.service->ActivateEx(ime.manager.Get(), service_client,
+                TF_TMF_IMMERSIVEMODE | TF_TMF_SECUREMODE) == E_NOTIMPL, "secure activation must stay disabled");
+            check(ime.service->ActivateEx(ime.manager.Get(), service_client,
+                TF_TMF_IMMERSIVEMODE | TF_TMF_COMLESS) == E_NOTIMPL, "COM-less activation must stay disabled");
+            Harness::require(ime.service->ActivateEx(ime.manager.Get(), service_client, TF_TMF_IMMERSIVEMODE),
+                "activate in immersive desktop host");
+            ime.type("nihao");
+            auto candidates = candidate_list(ime);
+            check(candidates && candidate_text(*candidates.Get(), 0) == L"你好", "missing immersive first candidate");
+            candidates.Reset();
+            check(ime.key(VK_SPACE) && ime.store->text == L"你好" && ime.compositions() == 0,
+                "immersive desktop composition did not commit");
+            ime.store->scope = IS_PASSWORD;
+            check(!ime.key('N') && ime.store->text == L"你好", "immersive password entry intercepted");
+            ime.close();
+            check(ime.unload_result == S_OK, "immersive activation retained TSF objects");
+        }
+        {
             TestWorkspace context_workspace;
             const auto path = pinyin::default_user_path();
             {
