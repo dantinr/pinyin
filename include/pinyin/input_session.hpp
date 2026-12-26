@@ -11,6 +11,7 @@ struct InputResult {
     // Nonempty only for a completely confirmed candidate selection.
     std::string pronunciation;
     std::vector<Entry> words;
+    std::set<UserKey> corrections; // Non-first choices, counted only after a successful commit.
 };
 
 // Platform-independent composition state. No persistence or application text access.
@@ -23,7 +24,7 @@ public:
     // Confirm the highlighted candidate and the remaining segments before a
     // punctuation key. An unconvertible remainder is preserved without learning.
     InputResult confirm_remaining(const Lexicon& lexicon, const UserDictionary& users = {});
-    void refresh_candidates(const Lexicon& lexicon, const UserDictionary& users = {});
+    void refresh_candidates(const Lexicon& lexicon, const UserDictionary& users = {}, bool preserve_selection = true);
     void clear() noexcept;
     const std::string& raw() const noexcept { return raw_; }
     std::string confirmed_text() const;
@@ -37,7 +38,7 @@ public:
     // Uppercase letters or digits without a matching candidate start editable literal text, without learning.
     bool literal() const noexcept { return literal_; }
 private:
-    struct Segment { Candidate word; std::string spelling; };
+    struct Segment { Candidate word; std::string spelling; bool corrected; };
     std::vector<Segment> segments_;
     std::string raw_;
     std::vector<Candidate> candidates_;

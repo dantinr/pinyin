@@ -253,6 +253,7 @@ const Sample samples[] = {
 };
 const Sample priorities[] = {
     {"jishu", "技术", "ji shu"},
+    {"wanchengdu", "完成度", "wan cheng du"},
     {"shishi", "试试", "shi shi"},
     {"mingling", "命令", "ming ling"},
     {"nihao", "你好", "ni hao"},

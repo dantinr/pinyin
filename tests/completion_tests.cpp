@@ -67,6 +67,25 @@ int wmain(int argc, wchar_t* argv[]) {
         UserDictionary users; users[{"ang", "昂"}] = 999;
         check(exact.lookup("an", users).front().text == "按" && !exact.lookup("an", users).front().completed,
             "learned completion displaced an exact stored spelling");
+        Lexicon tail;
+        tail.add({"完成", "wan cheng", 8500}); tail.add({"度", "du", 8000});
+        tail.add({"对", "dui", 8000}); tail.add({"端", "duan", 7760}); tail.add({"多", "duo", 8000});
+        UserDictionary biased{{{"dui", "对"}, 10000}, {{"duan", "端"}, 1000}, {{"duo", "多"}, 100}};
+        for (const auto& spelling : {"wanchengdu", "wan'cheng'du"}) {
+            const auto decoded = tail.decode(spelling, biased);
+            check(decoded.size() == 1 && decoded.front().text == "完成度" && !decoded.front().completed,
+                "a frequent longer syllable replaced the exact last character in a sentence");
+        }
+        tail.add({"完成度", "wan cheng du", 7000}); tail.add({"完成对", "wan cheng dui", 1});
+        biased[{"wan cheng dui", "完成对"}] = 1000;
+        const auto full = tail.lookup_composition("wanchengdu", biased);
+        check(full.at(0).text == "完成度" && !contains(full, "完成对") &&
+            !contains(tail.decode("wanchengdu", biased), "完成对"),
+            "a previous confirmation extended the last syllable of an exact word");
+        check(tail.lookup_composition("wanchengdui", biased).at(0).text == "完成对",
+            "finishing the longer syllable did not restore the learned word");
+        check(find(lexicon.lookup("shangba"), "上班").completed,
+            "a homophone with a different written stem suppressed a legitimate completion");
         Lexicon readings; readings.add({"长", "chang", 2}); readings.add({"长", "zhang", 1});
         const auto polyphonic = readings.lookup("zhan");
         check(polyphonic.size() == 1 && polyphonic.front().pronunciation == "zhang", "completion invented a polyphonic reading");

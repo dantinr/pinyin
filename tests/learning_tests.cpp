@@ -140,8 +140,13 @@ int main() {
             check(std::none_of(invalid_fragments.begin(), invalid_fragments.end(),
                 [](const auto& word) { return word.text == "统一"; }),
                 "mixed text or mismatched syllables produced a guessed fragment reading");
-            const auto middle = phrases.lexicon().lookup("yehou", phrases.users());
-            check(std::any_of(middle.begin(), middle.end(), [](const auto& word) { return word.text == "野后"; }),
+            const auto cut = phrases.lexicon().lookup("yehou", phrases.users());
+            check(std::none_of(cut.begin(), cut.end(), [](const auto& word) { return word.text == "野后"; }),
+                "an inferred fragment split the known word 后台");
+            const auto middle = phrases.lexicon().lookup("houtai", {{{"jin hou tai kan", "进后台看"}, 3}});
+            check(std::any_of(middle.begin(), middle.end(), [](const auto& word) {
+                return word.text == "后台" && word.phrase_support == 3;
+            }),
                 "phrase fallback only searched the start of a stored phrase");
             const auto incomplete = phrases.lexicon().lookup("tongy", phrases.users());
             check(std::none_of(incomplete.begin(), incomplete.end(), [](const auto& word) { return word.text == "统一"; }),

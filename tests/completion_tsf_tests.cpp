@@ -56,6 +56,34 @@ int wmain(int argc, wchar_t* argv[]) {
                 ime.close(); check(ime.unload_result == S_OK, "ue/ve service leaked DLL references");
             }
         }
+        {
+            TestWorkspace history_workspace; const auto path = default_user_path();
+            { UserStore store(path); store.save({{{"dui", "对"}, 400}, {{"wan cheng dui", "完成对"}, 1},
+                {{"shi shi fei fei", "是是非非"}, 30}}); }
+            Harness ime(argv[1]); ime.type("wanchengdu");
+            {
+                auto ui = candidates(ime); UINT count = 0; ui->GetCount(&count);
+                check(item(ui.Get(), 0) == L"完成度", "the exact du word did not lead the TSF candidates");
+                for (UINT i = 0; i < count; ++i)
+                    check(item(ui.Get(), i) != L"完成对", "TSF extended du to a previously selected dui");
+            }
+            check(ime.key(VK_SPACE) && ime.store->text == L"完成度" &&
+                words(path).at({"wan cheng du", "完成度"}) == 1 && words(path).at({"wan cheng dui", "完成对"}) == 1,
+                "confirming du changed the learned reading for dui");
+            ime.type("shishi");
+            {
+                auto ui = candidates(ime); UINT count = 0; ui->GetCount(&count);
+                bool has_sometimes = false;
+                for (UINT i = 0; i < count; ++i) {
+                    const auto word = item(ui.Get(), i);
+                    check(word != L"是是", "TSF suggested a repeated character from a sentence");
+                    if (word == L"时时") has_sometimes = true;
+                }
+                check(item(ui.Get(), 0) == L"试试" && has_sometimes, "TSF suppressed known repeated words");
+            }
+            ime.key(VK_ESCAPE); ime.close();
+            check(ime.unload_result == S_OK, "history test leaked DLL references");
+        }
         TestWorkspace workspace; const auto path = default_user_path();
         {
             Harness ime(argv[1]); ime.type("niha");

@@ -55,7 +55,7 @@ LearningDictionary::LearningDictionary(const std::filesystem::path& base_path, s
 }
 Lexicon LearningDictionary::merged(const UserDictionary& users) const {
     auto lexicon = base_;
-    for (const auto& word : users) lexicon.add({word.first.second, word.first.first, 1});
+    for (const auto& word : users) lexicon.add({word.first.second, word.first.first, 1, true});
     return lexicon;
 }
 void LearningDictionary::refresh() {
@@ -65,7 +65,7 @@ void LearningDictionary::refresh() {
             base_.clear_phrase_history();
             active_ = base_;
         }
-        users_.clear(); pending_.clear();
+        users_.clear(); pending_.clear(); pending_corrections_.clear();
         usage_revision_ = 0;
         enabled_ = false;
     }
@@ -84,8 +84,8 @@ void LearningDictionary::refresh() {
             // Reload counts only when another process changed them in between.
             if (enabled && !pending_.empty()) {
                 try {
-                    const auto previous = record_selections(user_path_,pending_);
-                    pending_.clear();
+                    const auto previous = record_selections(user_path_,pending_,pending_corrections_);
+                    pending_.clear(); pending_corrections_.clear();
                     usage = previous + 1;
                     if (usage_revision_ == previous) usage_revision_ = usage;
                 } catch (const std::exception&) {
@@ -129,13 +129,31 @@ void LearningDictionary::refresh() {
         const bool same_words = users.size() == users_.size() &&
             std::equal(users.begin(), users.end(), users_.begin(),
                 [](const auto& a, const auto& b) { return a.first == b.first; });
-        if (!same_words) active_ = merged(users);
+        if (!same_words || temporary_pins_) active_ = merged(users);
+        if (unified_path(user_path_)) {
+            auto feedback = dictionary_feedback(user_path_);
+            for (const auto& entry : pending_corrections_)
+                feedback[entry.first].corrections += entry.second;
+            const auto stored = active_.size();
+            active_.set_feedback(std::move(feedback));
+            temporary_pins_ = active_.size() != stored;
+        }
         users_ = std::move(users);
         usage_revision_ = usage;
         available_ = pending_.empty();
     } catch (const std::exception&) {
         available_ = false;
     }
+}
+bool LearningDictionary::change(const UserKey& key, CandidateAction action) noexcept {
+    try {
+        if (!unified_path(user_path_) || !ime_learning_enabled(user_path_)) return false;
+        refresh();
+        if (!enabled_ || !available_) return false;
+        change_candidate(user_path_, key, action);
+        refresh();
+        return available_;
+    } catch (const std::exception&) { return false; }
 }
 bool LearningDictionary::remember(const InputResult& result) noexcept {
     try {
@@ -151,7 +169,14 @@ bool LearningDictionary::remember(const InputResult& result) noexcept {
         }
         for (const auto& selected : confirmed) {
             word.text = selected.first.second; word.pronunciation = selected.first.first;
-            if (!users_.count(selected.first)) active_.add({word.text, word.pronunciation, 1});
+            if (!users_.count(selected.first)) {
+                active_.add({word.text, word.pronunciation, 1, true});
+                if (temporary_pins_) usage_revision_ = 0; // May have confirmed a previously virtual word.
+            }
+            if (unified_path(user_path_) && result.corrections.count(selected.first)) {
+                learn(pending_corrections_, word);
+                active_.record_correction(selected.first);
+            }
             learn(pending_, word);
             learn(users_, word);
         }

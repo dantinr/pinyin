@@ -3,9 +3,14 @@
 #include "pinyin/input_session.hpp"
 #include "pinyin/ime_settings.hpp"
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace pinyin::ime {
+struct CandidateEdit { UserKey key; CandidateAction action; };
+using CandidateMenu = std::function<void(HWND, POINT, std::optional<std::size_t>)>;
+std::optional<CandidateEdit> choose_candidate_action(HWND window, POINT point, const Candidate* candidate,
+                                                     const std::vector<UserKey>& hidden);
 class CandidateWindow {
 public:
     CandidateWindow() = default;
@@ -13,7 +18,8 @@ public:
     CandidateWindow& operator=(const CandidateWindow&) = delete;
     ~CandidateWindow();
     void show(const InputSession& input, const RECT& caret, HWND owner,
-              std::function<void(std::size_t)> select, const std::wstring& mode, CandidateColors colors = {});
+              std::function<void(std::size_t)> select, const std::wstring& mode, CandidateColors colors = {},
+              CandidateMenu menu = {});
     void hide() noexcept;
     bool visible() const noexcept { return window_ && IsWindowVisible(window_); }
 private:
@@ -29,6 +35,7 @@ private:
     std::wstring hint_;
     std::vector<std::wstring> rows_;
     std::function<void(std::size_t)> select_;
+    CandidateMenu menu_;
     CandidateColors colors_;
     static LRESULT CALLBACK procedure(HWND, UINT, WPARAM, LPARAM) noexcept;
     void paint(HWND window) noexcept;

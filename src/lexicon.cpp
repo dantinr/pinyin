@@ -9,6 +9,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <tuple>
 
 namespace pinyin {
@@ -113,19 +114,28 @@ Candidate ranked(const Entry& entry, const UserDictionary& users) {
     return candidate;
 }
 int priority(const Candidate& word) {
-    // Explicit choices outrank inference. A single incidental substring must
-    // not unseat a stored word, even if repeated within the same sentence.
-    if (!word.completed && word.selections) return 0;
-    if (word.phrase_support >= 2) return 1;
+    if (word.feedback.preference == WordPreference::demoted) return 5;
+    if (!word.completed && word.feedback.preference == WordPreference::pinned) return -1;
+    if (!word.completed && (word.selections || word.phrase_support >= 2)) return 0;
     if (word.synthesized) return 4;
     return word.completed ? 3 : 2;
+}
+double evidence(const Candidate& word) {
+    // Direct choices outweigh weak inference. A deliberate alternative carries
+    // extra weight without inflating the number of actual selections.
+    // Keep a bounded frequency prior among learned homophones. One correction
+    // should not displace an equally used word a hundred times more common.
+    const double prior = 1.5 * std::log1p(static_cast<double>(std::min<std::uint64_t>(word.weight, 12000)));
+    return 4.0 * word.selections + 6.0 * word.feedback.corrections + word.phrase_support + prior;
 }
 bool preferred(const Candidate& a, const Candidate& b) {
     // Preserve full-pinyin choices when an input can also be read as initials.
     if (a.abbreviations != b.abbreviations) return a.abbreviations < b.abbreviations;
     if (priority(a) != priority(b)) return priority(a) < priority(b);
-    if (a.phrase_support >= 2 && !a.selections && a.phrase_support != b.phrase_support)
-        return a.phrase_support > b.phrase_support;
+    if (priority(a) == 0) {
+        const auto left = evidence(a), right = evidence(b);
+        if (left != right) return left > right;
+    }
     // A confirmed personal word is useful immediately, even if its base weight
     // is low. Frequency breaks ties among learned words and among other words.
     if (!!a.selections != !!b.selections) return !!a.selections;
@@ -138,10 +148,18 @@ void surface_phrase_match(std::vector<Candidate>& words) {
     // Keep one such match visible without replacing the default or explicit choices.
     const auto found = std::find_if(words.begin(), words.end(),
         [](const Candidate& word) { return word.phrase_support != 0; });
-    if (found == words.end() || found->phrase_support != 1 || found->selections) return;
+    if (found == words.end() || found->phrase_support != 1 || found->selections ||
+        found->feedback.preference != WordPreference::normal) return;
     auto slot = words.begin();
-    while (slot != found && (slot->selections || slot - words.begin() < 2)) ++slot;
+    while (slot != found && (priority(*slot) <= 0 || slot - words.begin() < 2)) ++slot;
     if (slot != found) std::rotate(slot, found, found + 1);
+}
+// Entries are validated, non-empty UTF-8. Compare the written part before
+// the last character, so 伤疤 and 上班 can coexist but 完成度 rules out 完成对.
+std::string_view before_last_character(std::string_view text) {
+    auto end = text.size() - 1;
+    while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) --end;
+    return text.substr(0, end);
 }
 std::vector<std::size_t> han_boundaries(const std::string& text) {
     try { validate_text(text); }
@@ -297,6 +315,47 @@ void Lexicon::add(Entry entry) {
     entry_index_.emplace(key, id);
 }
 
+void Lexicon::set_feedback(FeedbackMap feedback) {
+    feedback_ = std::move(feedback);
+    // Pinned suggestions must remain selectable even when their source sentence
+    // is no longer the best decoding. This does not create a selection.
+    for (const auto& item : feedback_) {
+        if (item.second.preference == WordPreference::pinned && !entry_index_.count(item.first))
+            add({item.first.second, item.first.first, 1});
+    }
+}
+void Lexicon::record_correction(const UserKey& key) {
+    auto& count = feedback_[key].corrections;
+    if (count < max_weight) ++count;
+}
+WordFeedback Lexicon::feedback_for(const std::string& reading, const std::string& text) const {
+    if (feedback_.empty()) return {};
+    const auto found = feedback_.find({reading, text});
+    return found == feedback_.end() ? WordFeedback{} : found->second;
+}
+bool Lexicon::apply_feedback(Candidate& word) const {
+    word.feedback = feedback_for(word.pronunciation, word.text);
+    return word.feedback.preference != WordPreference::hidden;
+}
+std::vector<UserKey> Lexicon::hidden_words(const std::string& input) const {
+    std::vector<UserKey> result;
+    if (input.empty()) return result;
+    std::string query;
+    try { query = normalize_query(input); } catch (const std::invalid_argument&) { return result; }
+    for (const auto& item : feedback_) {
+        if (item.second.preference != WordPreference::hidden) continue;
+        std::istringstream syllables(item.first.first);
+        std::size_t pos = 0;
+        for (std::string part; syllables >> part;) {
+            if (!matches_full_spelling(part, query, pos)) { pos = 0; break; }
+            pos += part.size();
+            if (pos < query.size() && query[pos] == '\'') ++pos;
+        }
+        if (pos == query.size()) result.push_back(item.first);
+    }
+    return result;
+}
+
 std::vector<Candidate> Lexicon::lookup(const std::string& input, const UserDictionary& users,
                                       std::size_t limit) const {
     const auto query = normalize_query(input);
@@ -307,6 +366,7 @@ std::vector<Candidate> Lexicon::lookup(const std::string& input, const UserDicti
     for (const auto& match : matches) {
         if (match.end != query.size()) continue;
         auto candidate = ranked(entries_[match.id], users);
+        if (!apply_feedback(candidate)) continue;
         candidate.input_end = match.end;
         candidate.abbreviations = match.abbreviations;
         candidate.completed = match.completed;
@@ -349,6 +409,39 @@ void Lexicon::index_merged_phrases(std::size_t first) {
     }
 }
 
+std::vector<bool> Lexicon::phrase_boundaries(const std::string& text, const std::vector<std::size_t>& offsets,
+                                             const std::vector<std::string>& parts) const {
+    // Best segmentation over the actual characters AND their readings. Ignore
+    // the full phrase itself: a learned sentence is also in the word trie.
+    const auto n = parts.size();
+    std::vector<double> best(n + 1);
+    std::vector<std::size_t> next(n);
+    for (auto i = n; i-- > 0;) {
+        best[i] = best[i + 1];
+        next[i] = i + 1;
+        std::size_t node = 0;
+        for (auto j = i; j < n; ++j) {
+            const auto found = nodes_[node].next.find(parts[j]);
+            if (found == nodes_[node].next.end()) break;
+            node = found->second;
+            if (j == i || (i == 0 && j + 1 == n)) continue;
+            for (const auto id : nodes_[node].entries) {
+                const auto& word = entries_[id];
+                if (text.compare(offsets[i], offsets[j + 1] - offsets[i], word.text) != 0) continue;
+                // Reward covered characters, with a small preference for fewer
+                // boundaries and common words when there are competing cuts.
+                const double score = best[j + 1] + (j + 1 - i) - 0.25 + 0.01 * std::log1p(word.weight);
+                if (score > best[i]) { best[i] = score; next[i] = j + 1; }
+                break;
+            }
+        }
+    }
+    std::vector<bool> boundary(n + 1);
+    for (std::size_t i = 0; i < n; i = next[i]) boundary[i] = true;
+    boundary[n] = true;
+    return boundary;
+}
+
 std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, const UserDictionary& users) const {
     if (query.size() < 2 || (users.empty() && merged_phrases_.empty())) return {};
     UserDictionary support;
@@ -361,6 +454,7 @@ std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, con
         for (std::string part; reading >> part;) parts.push_back(std::move(part));
         if (parts.size() + 1 != offsets.size()) return;
         std::set<UserKey> seen;
+        std::vector<bool> boundary;
         for (std::size_t start = 0; start + 1 < parts.size(); ++start) {
             std::size_t consumed = 0;
             std::string pronunciation;
@@ -374,8 +468,28 @@ std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, con
                     const auto fragment = text.substr(offsets[start], offsets[end + 1] - offsets[start]);
                     const auto known = word_readings_.find(fragment);
                     if (known != word_readings_.end() && !known->second.count(pronunciation)) break;
+                    if (boundary.empty()) boundary = phrase_boundaries(text, offsets, parts);
+                    if (!boundary[start] || !boundary[end + 1]) {
+                        // A known subword inside a single token (完成 in 完成度)
+                        // is useful. Never slice across tokens, e.g. 是|事实.
+                        if (known == word_readings_.end() ||
+                            std::find(boundary.begin() + start + 1, boundary.begin() + end + 1, true)
+                                != boundary.begin() + end + 1) break;
+                    }
+                    // Adjacent identical characters may straddle a word boundary.
+                    // Only promote a repeated pair if it is a word in its own right.
+                    if (known == word_readings_.end() && end == start + 1) {
+                        const auto first = offsets[end] - offsets[start];
+                        if (fragment.compare(0, first, fragment, first) == 0) break;
+                    }
                     const auto inserted = seen.emplace(pronunciation, fragment);
-                    if (inserted.second) support[*inserted.first] += uses;
+                    // An unknown sequence of singles has no reliable cuts. Let
+                    // distinct sentences corroborate it, but don't give a single
+                    // repeated source unlimited votes without a known neighbour.
+                    const bool anchored = (start && !boundary[start - 1]) ||
+                                          (end + 2 < parts.size() && !boundary[end + 2]);
+                    if (inserted.second)
+                        support[*inserted.first] += known != word_readings_.end() || anchored ? uses : 1;
                     break;
                 }
                 if (query[consumed] == '\'') ++consumed;
@@ -416,6 +530,7 @@ std::vector<Candidate> Lexicon::personal_fragments(const std::string& query, con
         }
         candidate.input_end = query.size();
         candidate.phrase_support = item.second;
+        if (!apply_feedback(candidate) || (candidate.feedback.reset && !candidate.selections)) continue;
         result.push_back(std::move(candidate));
     }
     return result;
@@ -447,8 +562,20 @@ void Lexicon::match_prefixes(std::size_t node, std::size_t offset, const std::st
                 syllable.compare(0, remaining, query, current.offset, remaining) == 0) {
                 // Only terminal entries of this one edge: never descend into
                 // untyped syllables, or complete a syllable before the tail.
-                for (const auto id : nodes_[it->second].entries)
+                // After a prefix, keep the typed syllable if it already finishes
+                // the same word. For a single character after a sentence boundary
+                // both stems are empty. Leave standalone single-syllable input alone.
+                const auto exact = current.offset ? edges.find(query.substr(current.offset)) : edges.end();
+                for (const auto id : nodes_[it->second].entries) {
+                    if (exact != edges.end()) {
+                        const auto stem = before_last_character(entries_[id].text);
+                        const auto& alternatives = nodes_[exact->second].entries;
+                        if (std::any_of(alternatives.begin(), alternatives.end(), [&](auto other) {
+                            return before_last_character(entries_[other].text) == stem;
+                        })) continue;
+                    }
                     result.push_back({id, query.size(), current.abbreviations, true});
+                }
             }
             for (const auto length : spelling_lengths(it->first, query, current.offset)) {
                 if (!length) continue;
@@ -489,6 +616,7 @@ std::vector<Candidate> Lexicon::lookup_composition(const std::string& input,
         candidate.abbreviations = match.abbreviations;
         candidate.completed = match.completed;
         if (end == query.size() && !match.abbreviations && !match.completed) exact_word = true;
+        if (!apply_feedback(candidate)) continue;
         const auto key = key_for(candidate);
         const auto previous = unique.find(key);
         if (previous == unique.end() || preferred(candidate, previous->second) ||

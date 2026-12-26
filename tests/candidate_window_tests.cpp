@@ -106,6 +106,18 @@ int main() {
             popup.show(empty, caret, second.window, [](std::size_t) {}, L"无痕");
             check(candidates(second.window).count == 0, "empty input displayed a blank popup");
             bool clicked = false;
+            std::optional<std::size_t> managed;
+            input.handle(InputKey::page_next, 0, lexicon);
+            popup.show(input, caret, second.window, [&](std::size_t) { clicked = true; }, L"本地学习", {},
+                [&](HWND, POINT, std::optional<std::size_t> index) { managed = index; });
+            const auto menu_window = candidates(second.window).result;
+            const auto menu_dpi = GetDpiForWindow(menu_window);
+            const auto menu_y = MulDiv(10, menu_dpi, 96) + 2 * MulDiv(28, menu_dpi, 96) + 3;
+            SendMessageW(menu_window, WM_RBUTTONUP, 0, MAKELPARAM(30, menu_y));
+            check(managed && *managed == 10 && !clicked, "right click selected a word or managed the wrong page");
+            SendMessageW(menu_window, WM_RBUTTONUP, 0, MAKELPARAM(30, 10));
+            check(!managed && !clicked, "the preedit row cannot restore hidden candidates");
+            input.handle(InputKey::page_previous, 0, lexicon);
             popup.show(input, caret, second.window, [&](std::size_t index) { clicked = index == 0; popup.hide(); }, L"无痕");
             const auto clicked_window = candidates(second.window).result;
             const auto clicked_dpi = GetDpiForWindow(clicked_window);

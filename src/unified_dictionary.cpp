@@ -46,6 +46,13 @@ struct Database {
              " CHECK(seed BETWEEN 0 AND 1000000000),CHECK(weight BETWEEN 0 AND 1000000000)) WITHOUT ROWID;"
              "CREATE INDEX IF NOT EXISTS learned ON words(reading,word,uses) WHERE uses>0;"
              "CREATE INDEX IF NOT EXISTS texts ON words(word);"
+             // An inferred candidate need not exist in words. Keep its local
+             // preference independently of seed replacement and count merges.
+             "CREATE TABLE IF NOT EXISTS word_feedback (reading TEXT NOT NULL, word TEXT NOT NULL,"
+             " mode INTEGER NOT NULL DEFAULT 0 CHECK(mode BETWEEN 0 AND 3),"
+             " corrections INTEGER NOT NULL DEFAULT 0 CHECK(corrections BETWEEN 0 AND 1000000000),"
+             " reset INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(reading,word)) WITHOUT ROWID;"
+             "INSERT OR IGNORE INTO metadata VALUES('feedback',1);"
              "INSERT OR IGNORE INTO metadata VALUES('revision',1);"
              "INSERT OR IGNORE INTO metadata VALUES('usage',1);");
     }
@@ -178,7 +185,7 @@ void prepare_dictionary(const Path& path, const Path& seed) {
     const auto root = path.parent_path();
     const auto legacy = root / L"words.user.tsv";
     auto current = [&](Database& db) {
-        return property(db,"seed") == version && property(db,"unified") == "1";
+        return property(db,"seed") == version && property(db,"unified") == "1" && property(db,"feedback") == "1";
     };
     if (std::filesystem::exists(path) && std::filesystem::file_size(path)) {
         Database db(path);
@@ -238,7 +245,7 @@ Count dictionary_revision(const Path& path, Count* usage) {
     if (usage) *usage = version.number(1);
     return version.number(0);
 }
-Count record_selections(const Path& path, const UserDictionary& delta) {
+Count record_selections(const Path& path, const UserDictionary& delta, const UserDictionary& corrections) {
     UserStore writer(path,100);
     Database db(path,true);
     db.exec("BEGIN IMMEDIATE");
@@ -246,6 +253,8 @@ Count record_selections(const Path& path, const UserDictionary& delta) {
     Statement known(db,"SELECT 1 FROM words WHERE word=? LIMIT 1");
     Statement learn(db,"INSERT INTO words(reading,word,uses) VALUES(?,?,?) "
         "ON CONFLICT(reading,word) DO UPDATE SET uses=min(1000000000,uses+excluded.uses)");
+    Statement correct(db,"INSERT INTO word_feedback(reading,word,corrections) VALUES(?,?,?) "
+        "ON CONFLICT(reading,word) DO UPDATE SET corrections=min(1000000000,corrections+excluded.corrections)");
     Count added = 0;
     for (const auto& item : delta) {
         validate_text(item.first.second);
@@ -255,19 +264,76 @@ Count record_selections(const Path& path, const UserDictionary& delta) {
         if (!known.row()) ++added;
         known.reset();
         learn.key(item.first); learn.bind(3,item.second); learn.run();
+        const auto adjusted = corrections.find(item.first);
+        if (adjusted != corrections.end()) {
+            correct.key(item.first); correct.bind(3,std::min(item.second,adjusted->second)); correct.run();
+        }
     }
     db.exec("UPDATE metadata SET value=value+1 WHERE name='usage'; COMMIT");
     try { add_vocabulary_growth(vocabulary_growth_path(path),local_statistics_date(),added); }
     catch (...) {} // A statistics failure cannot roll back a committed selection.
     return previous;
 }
+FeedbackMap dictionary_feedback(const Path& path) {
+    FeedbackMap result;
+    Database db(path);
+    Statement read(db,"SELECT reading,word,mode,corrections,reset FROM word_feedback");
+    while (read.row()) {
+        UserKey key{read.text(0),read.text(1)};
+        validate_text(key.second);
+        if (normalize_pronunciation(key.first) != key.first) throw std::runtime_error("invalid feedback reading");
+        result.emplace(std::move(key), WordFeedback{static_cast<WordPreference>(read.number(2)),read.number(3),read.number(4)!=0});
+    }
+    return result;
+}
+void change_candidate(const Path& path, const UserKey& key, CandidateAction action) {
+    if (!unified_path(path) || normalize_pronunciation(key.first) != key.first)
+        throw std::invalid_argument("expected a canonical dictionary candidate");
+    validate_text(key.second);
+    UserStore writer(path, 1000);
+    Database db(path,true);
+    db.begin();
+    if (action == CandidateAction::erase) {
+        // Validate again inside the transaction. A stale menu cannot delete a
+        // word that has since become part of the bundled vocabulary.
+        Statement remove(db,"DELETE FROM words WHERE reading=? AND word=? AND seed=0");
+        remove.key(key); remove.run();
+        if (sqlite3_changes(db.handle.get()) != 1) throw std::runtime_error("not a custom word");
+        Statement forget(db,"DELETE FROM word_feedback WHERE reading=? AND word=?");
+        forget.key(key); forget.run();
+    } else if (action == CandidateAction::reset) {
+        Statement clear(db,"UPDATE words SET uses=0 WHERE reading=? AND word=?");
+        clear.key(key); clear.run();
+        Statement trim(db,"DELETE FROM words WHERE reading=? AND word=? AND seed=0 AND weight=0");
+        trim.key(key); trim.run();
+        Statement reset(db,"INSERT OR REPLACE INTO word_feedback(reading,word,reset) VALUES(?,?,1)");
+        reset.key(key); reset.run();
+    } else {
+        auto mode = WordPreference::normal;
+        if (action == CandidateAction::pin) {
+            Statement previous(db,"UPDATE word_feedback SET mode=0 WHERE reading=? AND mode=1");
+            previous.bind(1,key.first); previous.run();
+            mode = WordPreference::pinned;
+        } else if (action == CandidateAction::demote) mode = WordPreference::demoted;
+        else if (action == CandidateAction::hide) mode = WordPreference::hidden;
+        else if (action != CandidateAction::restore) throw std::invalid_argument("unknown candidate action");
+        Statement change(db,"INSERT INTO word_feedback(reading,word,mode) VALUES(?,?,?) "
+            "ON CONFLICT(reading,word) DO UPDATE SET mode=excluded.mode");
+        change.key(key); change.bind(3,static_cast<Count>(mode)); change.run();
+    }
+    db.exec("DELETE FROM word_feedback WHERE mode=0 AND corrections=0 AND reset=0");
+    // Only deletion can change the static vocabulary. A popup action should
+    // normally refresh counts and preferences without reloading the seed.
+    if (action == CandidateAction::erase) db.publish();
+    else db.exec("UPDATE metadata SET value=value+1 WHERE name='usage'; COMMIT");
+}
 Lexicon dictionary_words(const Path& path, bool phrase_history) {
     Database db(path);
-    Statement read(db,"SELECT word,reading,max(seed,weight),history FROM words WHERE seed>0 OR weight>0 ORDER BY history");
+    Statement read(db,"SELECT word,reading,max(seed,weight),history,seed=0 FROM words WHERE seed>0 OR weight>0 ORDER BY history");
     Lexicon result;
     std::size_t first = 0;
     while (read.row()) {
-        result.add({read.text(0),read.text(1),read.number(2)});
+        result.add({read.text(0),read.text(1),read.number(2),read.number(4)!=0});
         if (!read.number(3)) ++first;
     }
     if (phrase_history) result.index_merged_phrases(first);
@@ -299,11 +365,14 @@ Count save_counts(const Path& path, const UserDictionary& users) {
     }
     Statement clear(db,"UPDATE words SET uses=0 WHERE reading=? AND word=?");
     Statement erase(db,"DELETE FROM words WHERE reading=? AND word=? AND seed=0 AND weight=0");
+    Statement forget(db,"UPDATE word_feedback SET corrections=0 WHERE reading=? AND word=?");
     for (const auto& item : old) if (!users.count(item.first)) {
+        forget.key(item.first); forget.run();
         clear.key(item.first); clear.run();
         erase.key(item.first); erase.run();
     }
-    db.exec("UPDATE metadata SET value=value+1 WHERE name='usage'; COMMIT");
+    db.exec("DELETE FROM word_feedback WHERE mode=0 AND corrections=0 AND reset=0;"
+            "UPDATE metadata SET value=value+1 WHERE name='usage'; COMMIT");
     return added;
 }
 
@@ -317,7 +386,12 @@ void edit_dictionary(const Path& path, Entry word, bool remove) {
         "INSERT INTO words(reading,word,weight) VALUES(?,?,?) ON CONFLICT(reading,word) DO UPDATE SET weight=excluded.weight");
     edit.bind(1,word.pronunciation); edit.bind(2,word.text);
     if (!remove) edit.bind(3,word.weight);
-    edit.run(); db.publish();
+    edit.run();
+    if (remove) {
+        Statement forget(db,"DELETE FROM word_feedback WHERE reading=? AND word=? AND mode!=3");
+        forget.key({word.pronunciation,word.text}); forget.run();
+    }
+    db.publish();
 }
 
 constexpr auto export_header = "# private-pinyin unified dictionary v1: text, reading, weight, selections, history";

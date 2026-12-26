@@ -389,6 +389,34 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         }
         return S_OK;
     }
+    void candidate_menu(HWND window, POINT point, std::optional<std::size_t> index) {
+        // TrackPopupMenuEx runs a nested message loop. Hold the service alive
+        // and discard stale actions if the host changes focus or composition.
+        ComPtr<IUnknown> lifetime(identity());
+        if (!composing_ || !dictionary_ || !dictionary_->enabled() || input_.literal() ||
+            (index && *index >= input_.candidates().size())) return;
+        auto context = composing_;
+        const auto generation = generation_;
+        const auto spelling = input_.preedit();
+        const auto hidden = dictionary_->lexicon().hidden_words(input_.raw());
+        const auto choice = choose_candidate_action(window, point, index ? &input_.candidates()[*index] : nullptr, hidden);
+        if (!choice || generation_ != generation || !manager_ || ui_suspended_ || !window_.visible()) return;
+        request(context.Get(), TF_ES_ASYNC | TF_ES_READ,
+            [this, context, generation, spelling, choice](TfEditCookie read) {
+                if (!manager_ || !dictionary_ || ui_suspended_ || generation != generation_ ||
+                    !same_object(context.Get(), composing_.Get()) || spelling != input_.preedit() ||
+                    input_disabled(context.Get()) || direct_input(context.Get(), read)) return S_FALSE;
+                if (!dictionary_->change(choice->key, choice->action)) {
+                    MessageBeep(MB_ICONWARNING);
+                    return S_FALSE;
+                }
+                // Keep the preedit and confirmed segments intact. Space must
+                // confirm the new first row, even if the old one still exists.
+                input_.refresh_candidates(dictionary_->lexicon(), dictionary_->users(), false);
+                candidate_navigation_ = true;
+                return update_ui(read);
+            });
+    }
     HRESULT update_ui(TfEditCookie cookie) {
         if (notifying_ui_) return S_OK;
         if (!manager_ || ui_suspended_ || !composition_ || input_.empty() || !composing_) { close_ui(); return S_OK; }
@@ -526,6 +554,12 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
         if (!positioned || (owner && !visible_owner())) {
             window_.hide(); if (element_) element_->set_visible(false); return S_OK;
         }
+        CandidateMenu menu;
+        if (dictionary_->enabled() && dictionary_->available() && !input_.literal()) {
+            menu = [this](HWND window, POINT point, std::optional<std::size_t> index) {
+                candidate_menu(window, point, index);
+            };
+        }
         window_.show(input_, caret, owner, [this](std::size_t index) {
             protect([&] {
                 if (!composing_) return S_FALSE;
@@ -552,7 +586,7 @@ class TextService final : public ITfTextInputProcessorEx, public ITfKeyEventSink
                     });
             });
         }, !dictionary_->enabled() ? L"无痕" : dictionary_->available() ? L"本地学习" : L"学习暂不可用",
-            read_candidate_colors(user_path_));
+            read_candidate_colors(user_path_), std::move(menu));
         if (element_) element_->set_visible(window_.visible());
         return S_OK;
     }

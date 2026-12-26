@@ -15,6 +15,15 @@ struct Entry {
     std::string text;
     std::string pronunciation; // Canonical, space-separated syllables.
     std::uint64_t weight = 0;
+    bool custom = false; // A stored, non-bundled word that can be deleted.
+};
+
+enum class WordPreference { normal = 0, pinned = 1, demoted = 2, hidden = 3 };
+enum class CandidateAction { pin, demote, hide, reset, erase, restore };
+struct WordFeedback {
+    WordPreference preference = WordPreference::normal;
+    std::uint64_t corrections = 0;
+    bool reset = false;
 };
 
 struct Candidate : Entry {
@@ -26,11 +35,13 @@ struct Candidate : Entry {
     std::size_t abbreviations = 0; // Syllables matched by an initial instead of full spelling.
     bool synthesized = false; // A complete candidate assembled from multiple words.
     bool completed = false; // The final typed syllable is a prefix of its full reading.
+    WordFeedback feedback;
 };
 
 // A user record is a word and its pronunciation, never a keystroke history.
 using UserKey = std::pair<std::string, std::string>; // pronunciation, text
 using UserDictionary = std::map<UserKey, std::uint64_t>;
+using FeedbackMap = std::map<UserKey, WordFeedback>;
 
 std::string normalize_query(const std::string& input);
 std::string normalize_pronunciation(const std::string& input);
@@ -46,6 +57,9 @@ public:
     // Call after appending the user's main dictionary, before adding auxiliary words.
     void index_merged_phrases(std::size_t first);
     void clear_phrase_history() noexcept { merged_phrases_.clear(); }
+    void set_feedback(FeedbackMap feedback);
+    void record_correction(const UserKey& key);
+    std::vector<UserKey> hidden_words(const std::string& input) const;
     std::vector<Candidate> lookup(const std::string& input,
                                   const UserDictionary& users = {},
                                   std::size_t limit = 10) const;
@@ -78,6 +92,11 @@ private:
     std::map<UserKey, std::size_t> entry_index_;
     std::map<std::string, std::set<std::string>> word_readings_;
     std::map<std::string, std::vector<std::size_t>> merged_phrases_;
+    FeedbackMap feedback_;
+    WordFeedback feedback_for(const std::string& reading, const std::string& word) const;
+    bool apply_feedback(Candidate& word) const;
+    std::vector<bool> phrase_boundaries(const std::string& text, const std::vector<std::size_t>& offsets,
+                                        const std::vector<std::string>& parts) const;
     std::vector<Candidate> decode_normalized(const std::string& query,
                                             const UserDictionary& users, std::size_t limit,
                                             bool conservative = false) const;

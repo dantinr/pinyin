@@ -40,6 +40,17 @@ int wmain(int argc, wchar_t* argv[]) {
         check(lexicon.decode("woxihuanyinyue").front().text == "我喜欢音乐", "multi-character word ranking failed");
         check(!contains(lexicon.decode("wozaizhongqingshangban"), "我在重庆上班"), "invented Chongqing reading");
         check(!contains(lexicon.decode("yin'xing"), "银行"), "invented bank reading");
+        Lexicon pairs; pairs.add({"是", "shi", 12000});
+        const UserDictionary repeated{{{"shi shi fei fei", "是是非非"}, 25}};
+        check(pairs.lookup("shishi", repeated).empty() && pairs.decode("shi'shi", repeated).empty() &&
+            !contains(pairs.lookup_composition("shishi", repeated), "是是"),
+            "a phrase fragment or two single characters created an unknown repeated word");
+        pairs.add({"是是非非", "shi shi fei fei", 1}); pairs.index_merged_phrases(1);
+        check(pairs.lookup("shishi").empty() && pairs.lookup("shishifeifei").at(0).text == "是是非非",
+            "filtering a repeated fragment lost its source word or ignored imported history");
+        pairs.add({"是是", "shi shi", 1});
+        check(pairs.lookup_composition("shishi", repeated).at(0).text == "是是",
+            "an explicitly added repeated word was hidden");
         const auto direct = lexicon.decode("nihao");
         check(direct.size() >= 2 && direct[0].text == "你好" && direct[1].text == "拟好" && !direct[0].synthesized,
             "generated candidates displaced direct words");

@@ -25,6 +25,17 @@ CandidateWindows visible_candidates() {
     EnumThreadWindows(GetCurrentThreadId(), collect_candidate, reinterpret_cast<LPARAM>(&result));
     return result;
 }
+void manage_candidate(HWND popup, UINT row, wchar_t command) {
+    const auto dpi = GetDpiForWindow(popup);
+    const auto y = MulDiv(10,dpi,96) + MulDiv(28,dpi,96) * (row + 1) + 4;
+    // Address only this test thread's native menu, never the desktop keyboard.
+    const auto timer = SetTimer(popup, 411, 1500, [](HWND, UINT, UINT_PTR, DWORD) { EndMenu(); });
+    if (!timer) throw std::runtime_error("cannot establish menu test timeout");
+    PostMessageW(popup,WM_CHAR,command,1);
+    SendMessageW(popup,WM_RBUTTONUP,0,MAKELPARAM(20,y));
+    KillTimer(popup,timer);
+    pinyin::testing::Harness::pump();
+}
 Microsoft::WRL::ComPtr<ITfCandidateListUIElement> candidate_list(pinyin::testing::Harness& ime) {
     using namespace pinyin::testing;
     ComPtr<ITfUIElementMgr> ui; Harness::require(ime.manager.As(&ui), "get UI manager");
@@ -66,6 +77,28 @@ int wmain(int argc, wchar_t* argv[]) {
     auto check = [&](bool condition, const char* message) { ++checks; if (!condition) throw std::runtime_error(message); };
     try {
         check(argc == 2 && SUCCEEDED(initialized), "test setup failed");
+        {
+            TestWorkspace feedback_workspace; TestWindow owner;
+            const auto path = pinyin::default_user_path();
+            Harness ime(argv[1]); ime.store->window = owner.window;
+            ime.type("shishi");
+            const auto popup = visible_candidates();
+            check(popup.count == 1, "missing candidate management window");
+            const auto second = candidate_text(*candidate_list(ime).Get(),1);
+            manage_candidate(popup.first,1,L'p');
+            check(ime.store->text==L"shishi" && ime.compositions()==1 &&
+                candidate_text(*candidate_list(ime).Get(),0)==second && personal_words(path).empty(),
+                "native menu pin changed document text, learned a word, or failed to refresh");
+            manage_candidate(popup.first,0,L'h');
+            check(ime.store->text==L"shishi" && candidate_text(*candidate_list(ime).Get(),0)==L"试试",
+                "native menu block committed text or failed to advance the highlighted choice");
+            check(ime.key(VK_SPACE) && ime.store->text==L"试试" && personal_words(path).size()==1,
+                "space confirmed a stale pre-menu selection");
+            ime.store->window = nullptr;
+            DestroyWindow(owner.window); owner.window = nullptr; Harness::pump();
+            ime.close();
+            check(ime.unload_result==S_OK,"candidate menu retained TSF references");
+        }
         TestWorkspace workspace;
         const auto user_path = pinyin::default_user_path();
         // Artificial user word 如荷 stays absent from the base dictionary as it expands.

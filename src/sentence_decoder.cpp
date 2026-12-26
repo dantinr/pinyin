@@ -71,16 +71,20 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
         std::map<std::size_t, std::vector<Edge>> ends;
         for (const auto& match : matches) {
             const auto& word = entries_[match.id];
+            const auto feedback = feedback_for(word.pronunciation, word.text);
+            if (feedback.preference == WordPreference::hidden) continue;
             const auto count = static_cast<std::size_t>(std::count(word.pronunciation.begin(), word.pronunciation.end(), ' ') + 1);
             const auto user = users.find({word.pronunciation, word.text});
-            const auto uses = user == users.end() ? 0 : user->second;
+            const auto uses = user == users.end() ? 0 : user->second + feedback.corrections;
             // A personal choice has an immediate effect inside sentences too,
             // including a new word whose base weight is only one.
             const auto weight = uses ? std::max<std::uint64_t>(word.weight, 12000) : word.weight;
             // Center the heuristic weights and penalize word boundaries. This
             // favors known multi-character words over arbitrary single letters
             // without rewarding extra syllables in an ambiguous segmentation.
-            const auto score = count * (std::log1p(static_cast<double>(weight)) - std::log1p(12000.0)) +
+            const double adjustment = feedback.preference == WordPreference::demoted ? -50.0 :
+                                      feedback.preference == WordPreference::pinned ? 3.0 : 0.0;
+            const auto score = adjustment + count * (std::log1p(static_cast<double>(weight)) - std::log1p(12000.0)) +
                 2.0 * std::log1p(static_cast<double>(uses)) - word_boundary_penalty - (match.completed ? 0.75 : 0.0);
             const bool single = count == 1 && std::count_if(word.text.begin(), word.text.end(), [](unsigned char c) {
                 return (c & 0xc0) != 0x80;
@@ -107,6 +111,9 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
                     // Do not invent a different reading for a known two-character
                     // word by joining its polyphonic characters, e.g. 重/庆.
                     if (edge.single && !prefix.last_single.empty()) {
+                        // Never manufacture a standalone reduplication from two
+                        // singles. Recorded words are already returned by lookup().
+                        if (prefix.words == 1 && edge.end == query.size() && prefix.last_single == word.text) continue;
                         const auto known = word_readings_.find(prefix.last_single + word.text);
                         if (known != word_readings_.end() &&
                             !known->second.count(prefix.last_reading + ' ' + word.pronunciation)) continue;
@@ -128,9 +135,15 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
     }
     const auto can_suggest = [&](const Path& path) {
         return path.words >= 2 && !word_readings_.count(path.text) &&
+            feedback_for(path.pronunciation, path.text).preference != WordPreference::hidden &&
             std::none_of(result.begin(), result.end(), [&](const auto& word) { return word.text == path.text; });
     };
     auto& finished = paths.back();
+    if (!feedback_.empty()) {
+        std::stable_partition(finished.begin(), finished.end(), [&](const Path& path) {
+            return feedback_for(path.pronunciation, path.text).preference != WordPreference::demoted;
+        });
+    }
     const auto best = std::find_if(finished.begin(), finished.end(), can_suggest);
     if (conservative && best != finished.end() && !best->abbreviations && !best->completed) {
         // Fewer word boundaries alone cannot resolve an ambiguous first character.
@@ -154,6 +167,7 @@ std::vector<Candidate> Lexicon::decode_normalized(const std::string& query,
         word.score = path.score; word.input_end = query.size(); word.synthesized = true;
         word.abbreviations = path.abbreviations;
         word.completed = path.completed;
+        apply_feedback(word);
         result.push_back(std::move(word));
     }
     // Rank full spellings ahead of stored words that only match by initials

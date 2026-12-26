@@ -21,7 +21,10 @@ std::string InputSession::confirmed_pronunciation() const {
 }
 InputResult InputSession::commit_confirmed() {
     InputResult result{InputAction::commit, confirmed_text(), confirmed_pronunciation()};
-    for (const auto& segment : segments_) result.words.push_back(segment.word);
+    for (const auto& segment : segments_) {
+        result.words.push_back(segment.word);
+        if (segment.corrected) result.corrections.emplace(segment.word.pronunciation, segment.word.text);
+    }
     clear();
     return result;
 }
@@ -43,9 +46,10 @@ void InputSession::refresh(const Lexicon& lexicon, const UserDictionary& users) 
     try { candidates_ = lexicon.lookup_composition(raw_, users, std::numeric_limits<std::size_t>::max(), recommendation_limit); }
     catch (const std::invalid_argument&) {} // An unfinished apostrophe is a valid editing state.
 }
-void InputSession::refresh_candidates(const Lexicon& lexicon, const UserDictionary& users) {
+void InputSession::refresh_candidates(const Lexicon& lexicon, const UserDictionary& users, bool preserve_selection) {
     const auto previous = selected_ < candidates_.size() ? candidates_[selected_] : Candidate{};
     refresh(lexicon, users);
+    if (!preserve_selection) return;
     for (std::size_t i = 0; i < candidates_.size(); ++i) {
         const auto& word = candidates_[i];
         if (word.text == previous.text && word.pronunciation == previous.pronunciation && word.input_end == previous.input_end) {
@@ -57,7 +61,7 @@ InputResult InputSession::select(std::size_t index, const Lexicon& lexicon, cons
     if (index >= candidates_.size()) return {};
     const auto word = candidates_[index];
     if (!word.input_end || word.input_end > raw_.size()) return {};
-    segments_.push_back({word, raw_.substr(0, word.input_end)});
+    segments_.push_back({word, raw_.substr(0, word.input_end), index != 0});
     raw_.erase(0, word.input_end); cursor_ = raw_.size();
     if (!raw_.empty()) {
         refresh(lexicon, users);

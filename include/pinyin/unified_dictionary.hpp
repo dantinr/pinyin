@@ -10,7 +10,10 @@ struct DictionaryTotals { std::uint64_t texts, readings, selections; };
 DictionaryTotals dictionary_totals(const std::filesystem::path& path);
 std::uint64_t dictionary_revision(const std::filesystem::path& path, std::uint64_t* usage = nullptr);
 // Increment only confirmed keys. Returns the usage revision before publication.
-std::uint64_t record_selections(const std::filesystem::path& path, const UserDictionary& delta);
+std::uint64_t record_selections(const std::filesystem::path& path, const UserDictionary& delta,
+                                const UserDictionary& corrections = {});
+FeedbackMap dictionary_feedback(const std::filesystem::path& path);
+void change_candidate(const std::filesystem::path& path, const UserKey& key, CandidateAction action);
 Lexicon dictionary_words(const std::filesystem::path& path, bool phrase_history);
 UserDictionary dictionary_counts(const std::filesystem::path& path);
 // Caller holds the UserStore writer lock. Only changed rows are written.

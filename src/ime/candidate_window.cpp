@@ -1,6 +1,7 @@
 #include "candidate_window.hpp"
 #include "candidate_palette.hpp"
 #include <algorithm>
+#include <memory>
 
 namespace pinyin::ime {
 namespace {
@@ -22,6 +23,64 @@ struct DpiScope {
     DPI_AWARENESS_CONTEXT previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     ~DpiScope() { if (previous) SetThreadDpiAwarenessContext(previous); }
 };
+using Popup = std::unique_ptr<std::remove_pointer_t<HMENU>, decltype(&DestroyMenu)>;
+std::wstring menu_text(const std::string& text) {
+    const auto value = wide(text);
+    std::wstring display;
+    for (const auto c : value) {
+        if (display.size() >= 48 && !(c >= 0xdc00 && c <= 0xdfff)) { display += L"…"; break; }
+        if (c == L'&') display += L'&';
+        display += c;
+    }
+    return display;
+}
+}
+std::optional<CandidateEdit> choose_candidate_action(HWND window, POINT point, const Candidate* candidate,
+                                                     const std::vector<UserKey>& hidden) {
+    if (!candidate && hidden.empty()) return {};
+    Popup menu(CreatePopupMenu(), DestroyMenu);
+    if (!menu) return {};
+    std::vector<CandidateEdit> commands;
+    const auto append = [&](HMENU parent, const std::wstring& label, UserKey key, CandidateAction action) {
+        commands.push_back({std::move(key),action});
+        if (!AppendMenuW(parent, MF_STRING, commands.size(), label.c_str()))
+            throw std::runtime_error("cannot add candidate action");
+    };
+    const auto attach = [&](Popup& child, const wchar_t* label) {
+        if (!AppendMenuW(menu.get(), MF_POPUP, reinterpret_cast<UINT_PTR>(child.get()), label))
+            throw std::runtime_error("cannot add candidate submenu");
+        child.release(); // DestroyMenu also owns the submenus.
+    };
+    if (candidate) {
+        const UserKey key{candidate->pronunciation, candidate->text};
+        const auto mode = candidate->feedback.preference;
+        const auto title = menu_text(candidate->text) + L"    " + menu_text(candidate->pronunciation);
+        AppendMenuW(menu.get(), MF_STRING | MF_DISABLED | MF_GRAYED, 0, title.c_str());
+        AppendMenuW(menu.get(), MF_SEPARATOR, 0, nullptr);
+        if (mode == WordPreference::pinned) append(menu.get(), L"取消置顶(&P)", key, CandidateAction::restore);
+        else append(menu.get(), L"置顶此词(&P)", key, CandidateAction::pin);
+        if (mode == WordPreference::demoted) append(menu.get(), L"恢复正常排序(&L)", key, CandidateAction::restore);
+        else append(menu.get(), L"降低推荐频率(&L)", key, CandidateAction::demote);
+        append(menu.get(), L"不再推荐(&H)", key, CandidateAction::hide);
+        append(menu.get(), L"重置学习权重(&R)", key, CandidateAction::reset);
+        if (candidate->custom) {
+            Popup deletion(CreatePopupMenu(), DestroyMenu);
+            append(deletion.get(), L"确认删除「" + menu_text(candidate->text) + L"」", key, CandidateAction::erase);
+            attach(deletion, L"删除自造词(&D)");
+        }
+    }
+    if (!hidden.empty()) {
+        Popup restore(CreatePopupMenu(), DestroyMenu);
+        for (const auto& key : hidden)
+            append(restore.get(), menu_text(key.second) + L"    " + menu_text(key.first), key, CandidateAction::restore);
+        attach(restore, L"恢复已屏蔽的词(&U)");
+    }
+    // A native menu can pump nested TSF callbacks. All the commands above
+    // own their keys, and no pointer into the current composition is used below.
+    const auto id = TrackPopupMenuEx(menu.get(), TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                     point.x, point.y, window, nullptr);
+    if (id <= 0 || static_cast<std::size_t>(id) > commands.size()) return {};
+    return commands[id - 1];
 }
 CandidateWindow::~CandidateWindow() {
     hide();
@@ -32,7 +91,7 @@ CandidateWindow::~CandidateWindow() {
     if (font_) DeleteObject(font_);
 }
 void CandidateWindow::hide() noexcept {
-    select_ = {};
+    select_ = {}; menu_ = {};
     if (window_) {
         ShowWindow(window_, SW_HIDE);
         // Release the native popup and its compositor surface when input ends.
@@ -42,7 +101,8 @@ void CandidateWindow::hide() noexcept {
     raw_.clear(); rows_.clear(); hint_.clear(); raw_scroll_ = 0;
 }
 void CandidateWindow::show(const InputSession& input, const RECT& caret, HWND owner,
-                           std::function<void(std::size_t)> select, const std::wstring& mode, CandidateColors colors) {
+                           std::function<void(std::size_t)> select, const std::wstring& mode, CandidateColors colors,
+                           CandidateMenu menu) {
     if (input.empty()) { hide(); return; }
     colors_ = colors;
     DpiScope dpi_scope;
@@ -77,6 +137,7 @@ void CandidateWindow::show(const InputSession& input, const RECT& caret, HWND ow
     for (auto i = page_start_; i < input.candidates().size() && i < page_start_ + InputSession::page_size; ++i)
         rows_.push_back(std::to_wstring(i - page_start_ + 1) + L". " + wide(input.candidates()[i].text));
     select_ = std::move(select);
+    menu_ = std::move(menu);
     HDC dc = GetDC(window_);
     const auto previous_font = SelectObject(dc, font_);
     int width = MulDiv(220, dpi ? dpi : 96, 96);
@@ -84,6 +145,7 @@ void CandidateWindow::show(const InputSession& input, const RECT& caret, HWND ow
     GetTextExtentPoint32W(dc, raw_.data(), static_cast<int>(raw_.size()), &measured);
     width = std::max(width, static_cast<int>(measured.cx) + 2 * padding_);
     hint_ = input.literal() ? L"英文 · 空格 / Enter 确认 · Esc 取消" : mode + L" · " + hint_text(rows_.empty());
+    if (menu_ && !input.literal()) hint_ += L" · 右键管理";
     GetTextExtentPoint32W(dc, hint_.data(), static_cast<int>(hint_.size()), &measured);
     width = std::max(width, static_cast<int>(measured.cx) + 2 * padding_ + 2);
     for (const auto& row : rows_) {
@@ -140,11 +202,21 @@ LRESULT CALLBACK CandidateWindow::procedure(HWND window, UINT message, WPARAM w,
     if (self && message == WM_NCDESTROY) {
         // The owner can destroy the popup without calling hide(). Never retain
         // that HWND: Windows may reuse it for an unrelated window.
-        if (self->window_ == window) { self->window_ = nullptr; self->select_ = {}; }
+        if (self->window_ == window) { self->window_ = nullptr; self->select_ = {}; self->menu_ = {}; }
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
     }
     if (message == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
     if (self && message == WM_PAINT) { self->paint(window); return 0; }
+    if (self && message == WM_RBUTTONUP && self->menu_) {
+        POINT point{static_cast<short>(LOWORD(l)),static_cast<short>(HIWORD(l))};
+        const int row = (point.y - self->padding_) / self->row_height_ - 1;
+        std::optional<std::size_t> index;
+        if (row >= 0 && static_cast<std::size_t>(row) < self->rows_.size()) index = self->page_start_ + row;
+        if (ClientToScreen(window, &point)) {
+            try { auto callback = self->menu_; callback(window, point, index); } catch (...) {}
+        }
+        return 0;
+    }
     if (self && message == WM_LBUTTONDOWN) {
         const int y = static_cast<short>(HIWORD(l));
         const int index = (y - self->padding_) / self->row_height_ - 1;
